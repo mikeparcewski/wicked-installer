@@ -13,9 +13,6 @@ All notable changes to wicked-installer are documented here. The format follows
   `retireSkillDir`. A changed dir is moved to `<host home>/wicked-installer/kept-skills/`, and the report, stderr and
   the central `uninstall` output say where. A record from before #100 has no digest, so its dirs are kept aside rather
   than deleted, and so are dirs found by the legacy name-prefix guess.
-
-### Fixed
-
 - **Codex, OpenCode, Pi and Antigravity keep a skill dir you made (#100).** Their scripts overwrote a same-named skill
   dir the installer had not written, kept no backup and reported success. Now such a dir is moved to
   `<host home>/wicked-installer/kept-skills/<name>-<stamp>` first, by one shared move (`src/kept-skills.ts`). So is the
