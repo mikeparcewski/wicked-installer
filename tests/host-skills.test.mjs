@@ -12,6 +12,26 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { hostSkillsStep, cliScriptArgs, shellQuote, HOST_SKILLS_HOSTS, renderSummary } = await import("../dist/index.js");
 const FLAGS = { dryRun: false, force: false, interactive: false, claudeHomes: [] };
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+// The published report contract (schemas/install-report.schema.json), checked on real reports. The same small
+// validator as tests/mcp-verb.test.mjs.
+const SCHEMA = JSON.parse(readFileSync(join(ROOT, "schemas", "install-report.schema.json"), "utf8"));
+function validate(schema, value, root = SCHEMA, at = "$") {
+  if (schema.$ref) return validate(schema.$ref.split("/").slice(1).reduce((o, k) => o[k], root), value, root, at);
+  const types = schema.type === undefined ? [] : [].concat(schema.type);
+  const typeOf = (v) => (v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v);
+  if (types.length && !types.some((t) => t === typeOf(value) || (t === "number" && typeof value === "number"))) return `${at}: type ${typeOf(value)} not in ${types}`;
+  if (schema.enum && !schema.enum.includes(value)) return `${at}: ${JSON.stringify(value)} not in enum`;
+  if (schema.pattern && typeof value === "string" && !new RegExp(schema.pattern).test(value)) return `${at}: does not match ${schema.pattern}`;
+  if (typeOf(value) === "object") {
+    for (const r of schema.required ?? []) if (!(r in value)) return `${at}: missing ${r}`;
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) { const e = validate(schema.properties[k], v, root, `${at}.${k}`); if (e) return e; }
+      else if (schema.additionalProperties === false) return `${at}: unexpected ${k}`;
+    }
+  }
+  if (typeOf(value) === "array" && schema.items) for (let i = 0; i < value.length; i += 1) { const e = validate(schema.items, value[i], root, `${at}[${i}]`); if (e) return e; }
+  return undefined;
+}
 const quiet = (fn) => { const o = console.log; console.log = () => {}; try { return fn(); } finally { console.log = o; } };
 
 const host = (cli, displayName) => ({ cli, displayName, scriptPath: `/x/install-${cli}.js`, detected: true, binOnPath: true, homeDetected: true });
@@ -178,6 +198,7 @@ for (const [cli, homeFlag, homeRel, skillsRel, targetOf] of HOSTS) {
       assert.equal(kept.length, 1, readdirSync(keptDir).join(", "));
       assert.equal(readFileSync(join(keptDir, kept[0], "SKILL.md"), "utf8"), MINE, "the person's dir is kept intact");
       assert.doesNotMatch(readFileSync(join(mine, "SKILL.md"), "utf8"), /LOCAL CUSTOM CONTENT/, "the bus skill is installed in its place");
+      assert.equal(validate(SCHEMA, JSON.parse(r.stdout)), undefined, "the report with the move meets the published schema");
       const entry = JSON.parse(r.stdout).reports.find((e) => e.productId === "wicked-bus");
       const moved = (entry.actions ?? []).filter((a) => a.kind === "collision-moved");
       assert.deepEqual(moved.map((a) => [a.target, a.result]), [[targetOf(mine), "ok"]], JSON.stringify(entry.actions));
@@ -194,6 +215,19 @@ for (const [cli, homeFlag, homeRel, skillsRel, targetOf] of HOSTS) {
       assert.deepEqual((entry2.actions ?? []).filter((a) => a.kind === "collision-moved" || a.kind === "collision-skipped"), [], JSON.stringify(entry2.actions));
       assert.equal(readdirSync(keptDir).length, 1, "nothing more was moved");
       assert.match(readFileSync(join(mine, "SKILL.md"), "utf8"), /UPSTREAM CHANGE 2/, "the recorded copy was replaced with the new source");
+
+      // codex r1 P1: the person then edits the installer's recorded copy. The name is recorded, but the dir no longer has
+      // the digest it was written with, so a reinstall keeps it aside with the edit intact.
+      writeFileSync(join(mine, "SKILL.md"), `${readFileSync(join(mine, "SKILL.md"), "utf8")}\nMY OWN EDIT\n`);
+      const third = run();
+      assert.equal(third.status, 0, `${third.stdout}\n${third.stderr}`);
+      const moved3 = JSON.parse(third.stdout).reports.find((e) => e.productId === "wicked-bus").actions.filter((a) => a.kind === "collision-moved");
+      assert.deepEqual(moved3.map((a) => a.target), [targetOf(mine)], JSON.stringify(moved3));
+      assert.match(moved3[0].detail, /changed since/, moved3[0].detail);
+      const edited = readdirSync(keptDir).filter((d) => d.startsWith("wicked-bus-emit-") && d !== kept[0]);
+      assert.equal(edited.length, 1, readdirSync(keptDir).join(", "));
+      assert.match(readFileSync(join(keptDir, edited[0], "SKILL.md"), "utf8"), /MY OWN EDIT/, "the edited copy is kept intact");
+      assert.doesNotMatch(readFileSync(join(mine, "SKILL.md"), "utf8"), /MY OWN EDIT/);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -227,6 +261,7 @@ for (const [cli, homeFlag, homeRel, skillsRel, targetOf, displayName] of HOSTS) 
       const keptAbs = join(keptDir, kept[0]);
       assert.equal(readFileSync(join(keptAbs, "SKILL.md"), "utf8"), MINE, "the person's dir is intact where the report says");
       const report = JSON.parse(r.stdout);
+      assert.equal(validate(SCHEMA, report), undefined, "the failed report with the move meets the published schema");
       const entry = report.reports.find((e) => e.productId === "wicked-bus");
       assert.equal(entry.success, false, JSON.stringify(entry));
       const moved = (entry.actions ?? []).filter((a) => a.kind === "collision-moved");
@@ -250,6 +285,80 @@ for (const [cli, homeFlag, homeRel, skillsRel, targetOf, displayName] of HOSTS) 
       rmSync(home, { recursive: true, force: true });
     }
   });
+}
+
+const FOUR = HOSTS.filter(([cli]) => cli !== "claude");
+const MARKER = { pi: "pi-install.json", opencode: "opencode-install.json", codex: "codex-install.json", antigravity: "antigravity-install.json" };
+
+// codex r1 P1: a marker written before #100 records the names but no digests. Nothing proves the dir is unchanged, so
+// the first run after the upgrade keeps it aside once; the run after that replaces in place.
+for (const [cli, homeFlag, homeRel, skillsRel] of FOUR) {
+  test(`install-${cli}.js: a recorded skill dir without a digest (a pre-#100 marker) is kept aside once, then replaced in place`, { skip: process.platform === "win32" ? "POSIX fixture paths" : false }, () => {
+    const home = mkdtempSync(join(tmpdir(), "wicked-host-skills-"));
+    try {
+      const src = join(home, "src");
+      cpSync(join(ROOT, "tests", "fixtures", "wicked-bus-mini"), join(src, "wicked-bus"), { recursive: true });
+      const hostHome = join(home, homeRel);
+      const env = { HOME: home, USERPROFILE: home, PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+      const run = () => spawnSync(process.execPath, [join(ROOT, "dist", `install-${cli}.js`), "wicked-bus", "--skip-binaries", "--source-root", src, homeFlag, hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 });
+      assert.equal(run().status, 0);
+      const markerFile = join(hostHome, "wicked-installer", MARKER[cli]);
+      const marker = JSON.parse(readFileSync(markerFile, "utf8"));
+      const bus = marker.products.find((p) => p.id === "wicked-bus");
+      assert.deepEqual(Object.keys(bus.skillDigests ?? {}).sort(), [...bus.skills].sort(), JSON.stringify(bus));
+      delete bus.skillDigests;
+      writeFileSync(markerFile, JSON.stringify(marker));
+      const r = run();
+      assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+      const moved = JSON.parse(r.stdout).reports.find((e) => e.productId === "wicked-bus").actions.filter((a) => a.kind === "collision-moved");
+      assert.equal(moved.length, 2, JSON.stringify(moved));
+      for (const a of moved) assert.match(a.detail, /recorded without a digest/, a.detail);
+      const again = JSON.parse(run().stdout).reports.find((e) => e.productId === "wicked-bus");
+      assert.deepEqual((again.actions ?? []).filter((a) => a.kind === "collision-moved"), []);
+      assert.ok(existsSync(join(hostHome, skillsRel, "wicked-bus-emit", "SKILL.md")));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+// codex r1 P3: installer#101's rule, through the shared move. A planted link at `kept-skills` or at `wicked-installer`
+// is refused: the person's dir stays in place, nothing lands at the link's target, and the failed report says why.
+for (const [cli, homeFlag, homeRel, skillsRel] of FOUR) {
+  for (const at of ["kept-skills", "wicked-installer"]) {
+    test(`install-${cli}.js refuses to move a skill dir through a planted ${at} link`, { skip: process.platform === "win32" ? "POSIX symlinks" : false }, () => {
+      const home = mkdtempSync(join(tmpdir(), "wicked-host-skills-"));
+      try {
+        const src = join(home, "src");
+        cpSync(join(ROOT, "tests", "fixtures", "wicked-bus-mini"), join(src, "wicked-bus"), { recursive: true });
+        const hostHome = join(home, homeRel);
+        const mine = join(hostHome, skillsRel, "wicked-bus-emit");
+        const MINE = "---\nname: wicked-bus-emit\n---\nLOCAL CUSTOM CONTENT\n";
+        mkdirSync(mine, { recursive: true });
+        writeFileSync(join(mine, "SKILL.md"), MINE);
+        const outside = join(home, "outside");
+        mkdirSync(outside);
+        if (at === "kept-skills") {
+          mkdirSync(join(hostHome, "wicked-installer"), { recursive: true });
+          symlinkSync(outside, join(hostHome, "wicked-installer", "kept-skills"));
+        } else {
+          symlinkSync(outside, join(hostHome, "wicked-installer"));
+        }
+        const env = { HOME: home, USERPROFILE: home, PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+        const r = spawnSync(process.execPath, [join(ROOT, "dist", `install-${cli}.js`), "wicked-bus", "--skip-binaries", "--source-root", src, homeFlag, hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 });
+        assert.equal(readFileSync(join(mine, "SKILL.md"), "utf8"), MINE, "the person's dir stays in place, untouched");
+        assert.deepEqual(readdirSync(outside).filter((n) => n !== "kept-skills" && !n.endsWith(".json")), [], "nothing was moved through the link");
+        assert.equal(existsSync(join(outside, "kept-skills")), false, "no kept-skills dir was made through the link");
+        assert.notEqual(r.status, 0);
+        const entry = JSON.parse(r.stdout.slice(r.stdout.indexOf("{"))).reports.find((e) => e.productId === "wicked-bus");
+        assert.equal(entry.success, false, JSON.stringify(entry));
+        assert.match(entry.message, /is a symlink; the skill dir was left where it is/, entry.message);
+        assert.deepEqual((entry.actions ?? []).filter((a) => a.kind === "collision-moved"), [], "nothing was moved, so no move is reported");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
 }
 
 test("the four host scripts share one kept-skills move: each imports ./kept-skills.js, which imports node: builtins only (INTERFACE.md §15)", () => {
