@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage } from "./release-binary.js";
-import { KeptSkills } from "./kept-skills.js";
+import { KeptSkills, retireSkillDir } from "./kept-skills.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -858,6 +858,8 @@ interface UninstallReport {
   removed: string[];
   notes: string[];
   heuristic?: boolean;
+  /** wicked-installer#113: a recorded skill dir kept aside instead of removed (`collision-moved`). */
+  actions?: Array<{ kind: string; target: string; result: string; detail: string }>;
 }
 
 function runUninstall(options: Options): number {
@@ -934,7 +936,14 @@ function runUninstall(options: Options): number {
         if (!stat.isDirectory() || stat.isSymbolicLink()) { report.notes.push(`${path}: not a plain directory; left in place`); continue; }
         const skillFile = join(path, "SKILL.md");
         if (!existsSync(skillFile) || !lstatSync(skillFile).isFile() || sanitizePathPart(readSkillName(path) ?? "") !== name) { report.notes.push(`${path}: changed by hand; left in place`); continue; }
-        remove(path, true);
+        // wicked-installer#113: removed only while it has the digest the install recorded; else kept aside, never lost.
+        const out = retireSkillDir(home, path, entry, options.dryRun);
+        if (out.kind === "removed") report.removed.push(path);
+        else if (out.kind === "planned") report.notes.push(out.note);
+        else {
+          report.notes.push(`${out.action.target} ${out.action.detail}`);
+          report.actions = [...(report.actions ?? []), out.action];
+        }
       }
 
       report.notes.push("Binaries are machine-scoped and shared across CLIs; left in place.");

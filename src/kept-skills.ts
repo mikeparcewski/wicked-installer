@@ -12,7 +12,7 @@
  * keeps its own move (it also covers --force ownership transfer) but uses this module's digest (installer#104).
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export interface KeptAction {
@@ -104,6 +104,29 @@ function provablyOwn(dest: string, prior: SkillRecord | undefined): boolean {
   } catch {
     return false; // an unreadable dir is not proof
   }
+}
+
+export type Retired =
+  | { kind: "removed" }
+  | { kind: "kept"; kept: string; action: KeptAction }
+  | { kind: "planned"; note: string };
+
+/**
+ * wicked-installer#113, uninstall: a recorded skill dir is deleted only while it is provably this product's unchanged
+ * copy (the same provablyOwn check install uses). Anything else (edited since, or recorded without a digest) is moved
+ * to kept-skills, printed on stderr at once, and returned as a `collision-moved` action. --dry-run changes nothing.
+ * The caller has already checked `path` is a plain recorded dir under the host's skills dir.
+ */
+export function retireSkillDir(home: string, path: string, prior: SkillRecord | undefined, dryRun: boolean): Retired {
+  const own = provablyOwn(path, prior);
+  if (dryRun) return { kind: "planned", note: own ? `would remove ${path}` : `would move ${path} to wicked-installer/kept-skills/ (changed since installed, or recorded without a digest)` };
+  if (own) {
+    rmSync(path, { recursive: true });
+    return { kind: "removed" };
+  }
+  const kept = keepAside(home, path);
+  console.error(`kept ${path} at ${kept}`);
+  return { kind: "kept", kept, action: { kind: "collision-moved", target: path, result: "ok", detail: `changed since installed, or recorded without a digest; moved to ${kept} instead of removed` } };
 }
 
 /** One run's moves and written digests, per product. */
