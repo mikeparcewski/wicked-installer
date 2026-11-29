@@ -503,3 +503,38 @@ test("--help names the no-env rule", () => {
     assert.match(r.stdout, /No --env/);
   } finally { sb.cleanup(); }
 });
+
+test("opencode (#117): the person's keys on an entry are kept: same command converges with no write, a new command changes only the command", { skip: !POSIX && "stub CLIs are POSIX scripts" }, () => {
+  const sb = sandbox();
+  try {
+    const ocHome = join(sb.tmp, "cfg", "opencode");
+    mkdirSync(ocHome, { recursive: true });
+    const file = join(ocHome, "opencode.jsonc");
+    const mine = { environment: { ACME_TOKEN: "kept-test-value" }, timeout: 9000 }; // ggignore: a made-up test value
+    const original = JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [KEY]: { type: "local", command: ["node", SERVER], ...mine } } }, null, 2);
+    writeFileSync(file, original);
+    const up = (...args) => sb.run("upsert", KEY, "--command", "node", ...args, "--cli", "opencode", "--opencode-home", ocHome, "--json");
+
+    const same = up("--arg", SERVER);
+    assert.equal(same.status, 0, same.stdout + same.stderr);
+    assert.equal(one(same).result, "converged", same.stdout);
+    assert.equal(readFileSync(file, "utf8"), original, "a converged entry is not rewritten");
+    assert.equal(adds(sb).length, 0);
+
+    const moved = up("--arg", "/tmp/acme/dist/server2.js");
+    assert.equal(moved.status, 0, moved.stdout + moved.stderr);
+    assert.equal(one(moved).result, "updated", moved.stdout);
+    const after = JSON.parse(readFileSync(file, "utf8")).mcp[KEY];
+    assert.deepEqual(after.command, ["node", "/tmp/acme/dist/server2.js"]);
+    assert.deepEqual(after.environment, mine.environment, "the person's environment is kept");
+    assert.equal(after.timeout, 9000, "the person's timeout is kept");
+    assert.equal(adds(sb).length, 0, "an existing entry is not handed to `opencode mcp add`, which replaces it whole");
+
+    // A server the person disabled stays disabled, and the report says so.
+    const cfg = JSON.parse(readFileSync(file, "utf8")); cfg.mcp[KEY].enabled = false; writeFileSync(file, JSON.stringify(cfg));
+    const off = up("--arg", "/tmp/acme/dist/server2.js");
+    assert.equal(one(off).result, "converged", off.stdout);
+    assert.match(one(off).detail, /disabled/);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp[KEY].enabled, false);
+  } finally { sb.cleanup(); }
+});

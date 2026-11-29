@@ -270,3 +270,80 @@ test("uninstall codex: MCP removal requires a direct config entry and preserves 
     } finally { rmSync(w.home, { recursive: true, force: true }); }
   }
 });
+
+// wicked-installer#117: an MCP entry a person customized (env, timeouts, other keys beyond what the installer writes) is
+// never dropped silently. Uninstall still removes the server (that is what it is asked to do), after keeping a copy of
+// the entry in <home>/wicked-installer/kept-skills/ (mode 0600: an env can hold a secret) and reporting where.
+const keptIn = (home) => { const d = join(home, "wicked-installer", "kept-skills"); return existsSync(d) ? readdirSync(d).map((n) => join(d, n)) : []; };
+
+test("uninstall codex (#117): a customized MCP entry is removed after a copy is kept; a plain one leaves no copy", () => {
+  for (const custom of [true, false]) {
+    const w = world();
+    try {
+      const m = marker(w, "codex", [entry("wicked-estate")]);
+      const config = join(m.home, "config.toml");
+      writeFileSync(config, `[mcp_servers.wicked-estate]\ncommand = "/bin/wicked-estate-mcp"\n${custom ? 'startup_timeout_sec = 45\n\n[mcp_servers.wicked-estate.env]\nESTATE_TOKEN = "kept-test-value"\n' : ""}`);
+      const r = run(w, "codex", ["uninstall", "--all", "--json"]); assert.equal(r.status, 0, r.out);
+      assert.doesNotMatch(readFileSync(config, "utf8"), /mcp_servers\.wicked-estate/, "the server is removed");
+      const kept = keptIn(m.home);
+      if (!custom) { assert.deepEqual(kept, []); continue; }
+      assert.equal(kept.length, 1, r.out);
+      const text = readFileSync(kept[0], "utf8");
+      assert.match(text, /ESTATE_TOKEN = "kept-test-value"/); // ggignore: a made-up test value
+      assert.match(text, /startup_timeout_sec = 45/);
+      assert.equal(lstatSync(kept[0]).mode & 0o777, 0o600);
+      const actions = (json(r).reports[0].actions ?? []).filter((a) => a.kind === "collision-moved");
+      assert.equal(actions.length, 1, r.stdout);
+      assert.ok(actions[0].detail.includes(kept[0]), actions[0].detail);
+      assert.ok(r.stderr.includes(kept[0]), "the kept path is on stderr");
+    } finally { rmSync(w.home, { recursive: true, force: true }); }
+  }
+});
+
+test("uninstall opencode (#117): a customized MCP entry is removed after a copy is kept; a plain one leaves no copy", () => {
+  for (const custom of [true, false]) {
+    const w = world();
+    try {
+      const m = marker(w, "opencode", [entry("wicked-estate")]);
+      const file = join(m.home, "opencode.json");
+      const server = { type: "local", command: ["/bin/wicked-estate-mcp"], ...(custom ? { environment: { ESTATE_TOKEN: "kept-test-value" }, timeout: 9000 } : {}) }; // ggignore: a made-up test value
+      writeFileSync(file, JSON.stringify({ mcp: { "wicked-estate": server } }));
+      const r = run(w, "opencode", ["uninstall", "--all", "--json"]); assert.equal(r.status, 0, r.out);
+      assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp["wicked-estate"], undefined, "the server is removed");
+      const kept = keptIn(m.home);
+      if (!custom) { assert.deepEqual(kept, []); continue; }
+      assert.equal(kept.length, 1, r.out);
+      assert.deepEqual(JSON.parse(readFileSync(kept[0], "utf8")), server);
+      assert.equal(lstatSync(kept[0]).mode & 0o777, 0o600);
+      const actions = (json(r).reports[0].actions ?? []).filter((a) => a.kind === "collision-moved");
+      assert.equal(actions.length, 1, r.stdout);
+      assert.ok(actions[0].detail.includes(kept[0]), actions[0].detail);
+    } finally { rmSync(w.home, { recursive: true, force: true }); }
+  }
+});
+
+test("mcp verb codex (#117): the person's env is not drift; a real drift keeps a copy of the entry before codex re-adds it", () => {
+  const w = world();
+  try {
+    const home = join(w.home, ".codex"); mkdirSync(home, { recursive: true });
+    const config = join(home, "config.toml");
+    const original = '[mcp_servers.acme-notes]\ncommand = "node"\nargs = ["/srv/a.js"]\ntool_timeout_sec = 120\n\n[mcp_servers.acme-notes.env]\nACME_TOKEN = "kept-test-value"\n'; // ggignore: a made-up test value
+    writeFileSync(config, original);
+    const up = (...args) => run(w, "central", ["mcp", "upsert", "acme-notes", "--command", "node", ...args, "--cli", "codex", "--codex-home", home, "--json"]);
+    const same = up("--arg", "/srv/a.js");
+    assert.equal(same.status, 0, same.out);
+    assert.equal(json(same).clis[0].result, "converged", same.stdout);
+    assert.equal(readFileSync(config, "utf8"), original, "a converged entry is not rewritten");
+    assert.deepEqual(keptIn(home), []);
+
+    const moved = up("--arg", "/srv/b.js");
+    assert.equal(moved.status, 0, moved.out);
+    assert.equal(json(moved).clis[0].result, "updated", moved.stdout);
+    const kept = keptIn(home);
+    assert.equal(kept.length, 1, moved.out);
+    assert.match(readFileSync(kept[0], "utf8"), /ACME_TOKEN = "kept-test-value"/); // ggignore: a made-up test value
+    assert.match(readFileSync(kept[0], "utf8"), /tool_timeout_sec = 120/);
+    assert.equal(lstatSync(kept[0]).mode & 0o777, 0o600);
+    assert.ok(json(moved).clis[0].detail.includes(kept[0]), json(moved).clis[0].detail);
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});
