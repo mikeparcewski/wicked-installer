@@ -5,6 +5,16 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-11-29
+
+Release on the train-20 cut 0a977df9, carrying no PRs since 0.11.5. Pairs with wicked-crew 0.22.0 (wicked-core-ts
+0.18.0, wicked-studio 0.19.0).
+
+### Changed
+
+- **docs/INSTALL.md is for wicked-installer 0.11.6 and wicked-crew 0.22.0.** Its "last checked end to end" line is
+  unchanged until a train's cert runs the guide.
+
 ## [0.11.5] - 2026-11-28
 
 Patch release on the train-19 cut 5afb04ce, carrying 1 PR since 0.11.4: #109. Pairs with wicked-crew 0.21.0
