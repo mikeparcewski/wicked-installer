@@ -424,10 +424,12 @@ test("opencode 2.x edges: a failed probe writes nothing, both shapes are manual,
     assert.equal(flat.result, "manual");
     assert.match(flat.detail, /is under "mcp" in .*this opencode writes "mcp" → "servers": update that entry by hand/);
     assert.equal(adds(sb).length, 0, "no second copy under mcp.servers");
-    // A disabled 2.x entry is drift, and is repaired through the CLI.
+    // wicked-installer#117: a 2.x entry the person disabled is theirs to enable: converged, left disabled, and said.
     put({ mcp: { servers: { [KEY]: { ...local(["node", SERVER]), disabled: true } } } });
-    assert.equal(upsert().result, "updated");
-    assert.equal(adds(sb).length, 1);
+    const disabled = upsert();
+    assert.equal(disabled.result, "converged");
+    assert.match(disabled.detail, /disabled .*left disabled/);
+    assert.equal(adds(sb).length, 0);
 
     // "servers" is 2.x's map, not an entry named servers: removing that key finds nothing.
     put({ mcp: { servers: { other: local(["node", "/o.js"]) } } });
@@ -441,7 +443,7 @@ test("opencode 2.x edges: a failed probe writes nothing, both shapes are manual,
     assert.equal(occupied.result, "manual");
     assert.match(occupied.detail, /a 1\.x server entry named "servers"/);
     assert.equal(readFileSync(cfgFile, "utf8"), before);
-    assert.equal(adds(sb).length, 1, "no add spawned");
+    assert.equal(adds(sb).length, 0, "no add spawned");
 
     // Help printed to stderr (exit 0) still reads as 2.x: mcpSpawn hands both streams to the probe.
     put({});

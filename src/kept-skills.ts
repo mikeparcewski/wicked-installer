@@ -12,7 +12,7 @@
  * keeps its own move (it also covers --force ownership transfer) but uses this module's digest (installer#104).
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 
 export interface KeptAction {
@@ -60,6 +60,28 @@ export function keepAside(home: string, dest: string, now: Date = new Date()): s
   for (let n = 1; entryKind(kept) !== undefined; n++) kept = join(dir, `${basename(dest)}-${stamp}-${n}`);
   renameSync(dest, kept);
   return kept;
+}
+
+/**
+ * wicked-installer#117: keep a copy of a config entry a person customized (an MCP server's env, timeouts, other keys
+ * the installer never writes) before a host CLI or this installer removes or rewrites it. Written exclusive-create (a
+ * planted file or link at the name is never written through) with mode 0600, since an env can hold a secret, into the
+ * same no-follow kept-skills dir. The kept path is printed on stderr at once and returned.
+ */
+export function keepCopy(home: string, name: string, what: string, text: string, now: Date = new Date()): string {
+  const dir = keptSkillsDir(home);
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  for (let n = 0; ; n++) {
+    const kept = join(dir, n === 0 ? `${name}-${stamp}` : `${name}-${stamp}-${n}`);
+    try {
+      writeFileSync(kept, text, { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
+    console.error(`kept a copy of ${what} at ${kept}`);
+    return kept;
+  }
 }
 
 /**

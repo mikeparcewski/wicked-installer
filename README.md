@@ -190,6 +190,9 @@ changed skills in place. Old markers without skill names use the product prefix 
 signature check. OpenCode and Pi hook adapters are removed when recorded and unchanged since the
 install; an edited one is moved to `wicked-installer/kept-skills/` and reported. OpenCode MCP entries
 are removed only when they run the product binary directly; other commands need manual removal.
+An OpenCode or Codex MCP entry with settings the installer did not write (an environment, a timeout) is copied to
+`wicked-installer/kept-skills/` before it is removed, and the report names the copy. A re-install changes only an
+OpenCode entry's command and keeps the rest.
 Removing an OpenCode MCP entry rewrites its config as JSON and drops JSONC comments, as the
 install-time `skills.paths` write does; the install and removal reports both state when this happens.
 Codex removes recorded plugins and removes a marketplace only when the installer added it and

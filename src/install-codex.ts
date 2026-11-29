@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 // The one sanctioned shared module (INTERFACE.md §15): dependency-free lifecycle predicate.
 import { isInstallable, retiredRefusal } from "./types.js";
-import { KeptSkills, retireSkillDir } from "./kept-skills.js";
+import { KeptSkills, keepCopy, retireSkillDir } from "./kept-skills.js";
 import { acquireFromRelease, cargoMissingMessage } from "./release-binary.js";
 
 type ProductStatus = "stable" | "active" | "preview" | "design" | "retired";
@@ -2140,6 +2140,66 @@ function codexMcpHome(a: McpArgs): string {
 }
 
 /** Read state through `codex mcp get <key> --json`: absent, present-and-equal, present-and-different. */
+/**
+ * wicked-installer#117: the text of `[mcp_servers.<name>]` and its subtables in <home>/config.toml, and whether it holds
+ * anything this installer does not write: a key other than `command` and `args`, or a subtable (`env`, say). A line it
+ * cannot place is kept in the text, and a doubtful key counts as the person's, so a copy is kept rather than lost.
+ */
+function codexEntryText(home: string, name: string): { text: string; custom: boolean } | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(join(home, "config.toml"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const out: string[] = [];
+  let inServer = false;
+  let custom = false;
+  for (const line of raw.split("\n")) {
+    const l = line.replace(/\r$/, "");
+    const lead = l.search(/\S/);
+    if (lead >= 0 && l[lead] === "[") {
+      let path: string[] | undefined;
+      try {
+        path = scanKeyPath(l, lead + (l[lead + 1] === "[" ? 2 : 1)).path;
+      } catch {
+        path = undefined;
+      }
+      if (path) {
+        inServer = path[0] === "mcp_servers" && path[1] === name;
+        if (inServer) {
+          if (path.length > 2) custom = true;
+          out.push(l);
+        }
+        continue;
+      }
+    }
+    if (!inServer) continue;
+    out.push(l);
+    if (lead < 0 || l[lead] === "#") continue;
+    try {
+      const { path, end } = scanKeyPath(l, lead);
+      if (l[end] === "=" && !(path.length === 1 && (path[0] === "command" || path[0] === "args"))) custom = true;
+    } catch {
+      /* a continuation line of a multi-line value */
+    }
+  }
+  return out.length ? { text: `${out.join("\n").trimEnd()}\n`, custom } : undefined;
+}
+
+/**
+ * wicked-installer#117: before `codex mcp remove` (or a remove + add) drops a server entry, keep a copy of it when it
+ * holds settings this installer did not write. Returns the kept path, or undefined when there was nothing of the
+ * person's to keep (a dry run says what it would do instead).
+ */
+function keepCodexEntry(home: string, name: string, dryRun: boolean): { kept?: string; note?: string } {
+  const entry = codexEntryText(home, name);
+  if (!entry?.custom) return {};
+  if (dryRun) return { note: `would keep a copy of ${name}'s settings in wicked-installer/kept-skills/ first` };
+  const kept = keepCopy(home, `${name}.mcp-entry.toml`, `MCP server ${name} from ${join(home, "config.toml")}`, entry.text);
+  return { kept, note: `its settings this installer did not write were copied to ${kept} first` };
+}
+
 function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "matches" | "drifted" } | { state: "error"; detail: string } {
   const r = mcpSpawn("codex", ["mcp", "get", a.key, "--json"], env);
   if (r.error) return { state: "error", detail: r.error };
@@ -2155,9 +2215,8 @@ function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "
     return { state: "drifted" }; // unparseable but present: re-registering converges it
   }
   const args = Array.isArray(t.args) ? t.args : [];
-  const noEnv = (t.env === null || t.env === undefined || (typeof t.env === "object" && Object.keys(t.env as object).length === 0))
-    && (!Array.isArray(t.env_vars) || t.env_vars.length === 0);
-  const same = t.type === "stdio" && t.command === a.command && JSON.stringify(args) === JSON.stringify(a.args) && noEnv;
+  // wicked-installer#117: only command and args are asked for; env and every other setting are the person's, never drift.
+  const same = t.type === "stdio" && t.command === a.command && JSON.stringify(args) === JSON.stringify(a.args);
   return { state: same ? "matches" : "drifted" };
 }
 
@@ -2217,22 +2276,27 @@ function codexMcpEntry(a: McpArgs): McpEntry {
   };
   if (a.sub === "remove") {
     if (st.state === "absent") return entry("skipped", `absent: no codex MCP server named ${a.key}`);
-    if (a.dryRun) return entry("planned", `would run: codex mcp remove ${a.key}`);
+    const keep = keepCodexEntry(home, a.key, a.dryRun);
+    const and = keep.note ? `; ${keep.note}` : "";
+    if (a.dryRun) return entry("planned", `would run: codex mcp remove ${a.key}${and}`);
     const r = mcpSpawn("codex", ["mcp", "remove", a.key], env);
-    if (r.error || r.status !== 0) return entry("failed", `codex mcp remove ${a.key} failed: ${r.error ?? r.out.trim().slice(0, 300)}`);
-    return withMarker(entry("removed", `codex mcp remove ${a.key}`), undefined);
+    if (r.error || r.status !== 0) return entry("failed", `codex mcp remove ${a.key} failed: ${r.error ?? r.out.trim().slice(0, 300)}${and}`);
+    return withMarker(entry("removed", `codex mcp remove ${a.key}${and}`), undefined);
   }
   if (st.state === "matches") return entry("converged", "already registered with this command and args");
-  if (a.dryRun) return entry("planned", `would be ${st.state === "absent" ? "written" : "updated"}: ${st.state === "drifted" ? `codex mcp remove ${a.key}; ` : ""}${rendered}`);
+  // `codex mcp add` rewrites the whole entry: a drifted entry's settings of the person's are copied aside first.
+  const keep = st.state === "drifted" ? keepCodexEntry(home, a.key, a.dryRun) : {};
+  const and = keep.note ? `; ${keep.note}` : "";
+  if (a.dryRun) return entry("planned", `would be ${st.state === "absent" ? "written" : "updated"}: ${st.state === "drifted" ? `codex mcp remove ${a.key}; ` : ""}${rendered}${and}`);
   mkdirSync(home, { recursive: true });
   if (st.state === "drifted") {
     const rm = mcpSpawn("codex", ["mcp", "remove", a.key], env);
-    if (rm.error || rm.status !== 0) return entry("failed", `codex mcp remove ${a.key} (drift repair) failed: ${rm.error ?? rm.out.trim().slice(0, 300)}`);
+    if (rm.error || rm.status !== 0) return entry("failed", `codex mcp remove ${a.key} (drift repair) failed: ${rm.error ?? rm.out.trim().slice(0, 300)}${and}`);
   }
   const add = mcpSpawn("codex", addArgs, env);
-  if (add.error || add.status !== 0) return entry("failed", `${rendered} failed: ${add.error ?? add.out.trim().slice(0, 300)}`);
+  if (add.error || add.status !== 0) return entry("failed", `${rendered} failed: ${add.error ?? add.out.trim().slice(0, 300)}${and}`);
   const result: McpResult = st.state === "absent" ? "written" : "updated";
-  return withMarker(entry(result, rendered), `mcp upsert ${a.key}: ${rendered} (${new Date().toISOString()})`);
+  return withMarker(entry(result, `${rendered}${and}`), `mcp upsert ${a.key}: ${rendered} (${new Date().toISOString()})`);
 }
 
 function runMcp(argv: string[]): number {
@@ -2374,8 +2438,13 @@ function runUninstall(options: Options): number {
             const config = join(home, "config.toml");
             const table = findConfigServerTable(existsSync(config) ? readFileSync(config, "utf8") : "", id);
             const configTier = typeof table === "object" && "commandLine" in table;
-            if (configTier && t.type === "stdio" && isConfigTier(t) && !isLauncherEntry(t) && basename(t.command ?? "").replace(/\.exe$/i, "") === binary) checkedCall(["mcp", "remove", id]);
-            else report.notes.push(`manual: codex MCP ${id} does not run ${binary} directly at config tier; left in place`);
+            if (configTier && t.type === "stdio" && isConfigTier(t) && !isLauncherEntry(t) && basename(t.command ?? "").replace(/\.exe$/i, "") === binary) {
+              const keep = keepCodexEntry(home, id, options.dryRun);
+              if (keep.kept) {
+                report.actions = [...(report.actions ?? []), { kind: "collision-moved", target: `${config}:mcp_servers.${id}`, result: "ok", detail: `an MCP entry with settings this installer did not write; ${keep.note}, then it was removed` }];
+              } else if (keep.note) report.notes.push(keep.note);
+              checkedCall(["mcp", "remove", id]);
+            } else report.notes.push(`manual: codex MCP ${id} does not run ${binary} directly at config tier; left in place`);
           }
         }
       }
