@@ -131,3 +131,34 @@ for (const [cli, homeFlag, homeRel, adapterRel, adapterFile, markerName] of HOST
     }
   });
 }
+
+// Coord ruling on #115 (text only): install says JSONC comments are dropped when it rewrites opencode.jsonc, as
+// uninstall already does, and says nothing about comments when the file had none or was not rewritten.
+test("install-opencode.js: registering skills.paths in a commented opencode.jsonc says the comments were dropped", { skip: process.platform === "win32" ? "POSIX fixture paths" : false }, () => {
+  const w = world("opencode-plugin.ts");
+  try {
+    const hostHome = join(w.home, ".config", "opencode");
+    const env = { HOME: w.home, USERPROFILE: w.home, PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+    const run = () => spawnSync(process.execPath, [join(ROOT, "dist", "install-opencode.js"), "wicked-bus", "--skip-binaries", "--source-root", w.src, "--opencode-home", hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 });
+    const cfg = join(hostHome, "opencode.jsonc");
+    const message = (r) => JSON.parse(r.stdout).reports.find((e) => e.productId === "wicked-bus").message;
+    mkdirSync(hostHome, { recursive: true });
+    writeFileSync(cfg, '// my theme notes\n{ "theme": "dark" /* keep */ }\n');
+    const r1 = run();
+    assert.equal(r1.status, 0, `${r1.stdout}\n${r1.stderr}`);
+    assert.doesNotMatch(readFileSync(cfg, "utf8"), /my theme notes/);
+    assert.match(message(r1), /opencode\.jsonc rewritten as JSON; JSONC comments dropped/, r1.stdout);
+    assert.match(r1.stderr, /opencode\.jsonc rewritten as JSON; JSONC comments dropped/, "said where the central summary shows it");
+    // Already registered: not rewritten, nothing said.
+    const r2 = run();
+    assert.equal(r2.status, 0, `${r2.stdout}\n${r2.stderr}`);
+    assert.doesNotMatch(message(r2), /rewritten|comments/);
+    // A comment-free config is rewritten but no comment is claimed lost.
+    writeFileSync(cfg, '{ "theme": "dark" }\n');
+    const r3 = run();
+    assert.equal(r3.status, 0, `${r3.stdout}\n${r3.stderr}`);
+    assert.doesNotMatch(message(r3), /comments dropped/);
+  } finally {
+    rmSync(w.home, { recursive: true, force: true });
+  }
+});
