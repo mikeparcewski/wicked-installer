@@ -10,7 +10,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // wicked-installer#113: uninstall removes a recorded skill dir only while it has the digest the installer recorded. The
 // markers below are written as #100's writer writes them: skillDigests from the shipped dirDigest (src/kept-skills.ts
 // digestsFor, called by each script's writeInstallMarker).
-const { dirDigest } = await import("../dist/kept-skills.js");
+const { dirDigest, pathDigest } = await import("../dist/kept-skills.js");
 const hosts = { codex: ".codex", opencode: ".config/opencode", pi: ".pi/agent", antigravity: ".gemini" };
 const cleanKeys = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "WICKED_CLAUDE_BIN"];
 function world() {
@@ -38,6 +38,12 @@ function marker(w, cli, products) {
   // Call once the skill dirs exist: records each recorded plain dir's digest, as the install did when it wrote it.
   m.digest = () => {
     for (const p of products) {
+      // wicked-installer#115: a hook adapter (Pi extensions/, OpenCode plugins/) is recorded with its digest too.
+      for (const rel of [["extensions", `${p.id}.ts`], ["extensions", `${p.id}-hooks`], ["plugins", `${p.id}.ts`], ["plugins", `${p.id}-hooks`]]) {
+        if (rel[0] !== (cli === "pi" ? "extensions" : cli === "opencode" ? "plugins" : "")) continue;
+        const abs = join(home, ...rel);
+        if (existsSync(abs)) p.assetDigests = { ...(p.assetDigests ?? {}), [rel.join("/")]: pathDigest(abs) };
+      }
       if (!Array.isArray(p.skills)) continue;
       p.skillDigests = {};
       for (const name of p.skills) {

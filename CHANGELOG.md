@@ -7,6 +7,14 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Fixed
 
+- **Pi and OpenCode keep a hook adapter you edited (#115).** Pi's `extensions/<id>.ts` and `extensions/<id>-hooks/`, and
+  OpenCode's `plugins/<id>.ts` and `plugins/<id>-hooks/`, were written over on every install and removed by name on
+  uninstall, so an edit was lost with no backup. The markers now record each adapter's digest (`assetDigests`), and
+  the same shared keep-aside used for skill dirs (`src/kept-skills.ts`, now for files and dirs) replaces or removes an
+  adapter only while it is unchanged; an edited one is moved to `<host home>/wicked-installer/kept-skills/` and the
+  report says where. A record from before this has no digest, so the first re-install or uninstall keeps the old
+  adapter aside once.
+
 - **Uninstall on Codex, OpenCode, Pi and Antigravity keeps a skill dir you edited (#113).** It used to delete a
   recorded skill dir whose `SKILL.md` body you had changed, with no backup. Now a recorded dir is removed only while it
   still has the digest its install recorded (`skillDigests`, #100), the same check install uses, through one shared

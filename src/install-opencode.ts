@@ -22,7 +22,7 @@ import { spawnSync } from "node:child_process";
 // The one sanctioned shared module (INTERFACE.md §15): dependency-free lifecycle predicate.
 import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage, exeName, releaseBinDir, resolveMcpBinary } from "./release-binary.js";
-import { KeptSkills, retireSkillDir } from "./kept-skills.js";
+import { KeptSkills, retireAsset, retireSkillDir } from "./kept-skills.js";
 
 type ProductStatus = "stable" | "active" | "preview" | "design" | "retired";
 type ProductType = "npm-cli" | "npm-lib" | "mcp-binary" | "claude-plugin" | "desktop-binary";
@@ -725,6 +725,11 @@ function installOpencodePlugin(product: Product, root: string, options: Options)
     return { installed: 1, notes };
   }
 
+  // wicked-installer#115: an adapter file or hooks dir that is not provably this product's unchanged copy (its digest in
+  // the marker's assetDigests) is moved to kept-skills first, never written over.
+  const prior = previousMarkerEntries(join(options.opencodeHome, "wicked-installer", "opencode-install.json")).find((e) => e.id === product.id);
+  keptSkills.keepAssetUnlessOwn(product.id, options.opencodeHome, pluginDest, prior, false);
+  keptSkills.keepAssetUnlessOwn(product.id, options.opencodeHome, hooksDest, prior, false);
   mkdirSync(pluginsDir, { recursive: true });
   writeFileSync(pluginDest, readFileSync(pluginSrc, "utf8"));
 
@@ -737,6 +742,8 @@ function installOpencodePlugin(product: Product, root: string, options: Options)
     if (!shouldCopy(from)) continue;
     cpSync(from, join(hooksDest, entry.name), { recursive: true, force: true, filter: shouldCopy });
   }
+  keptSkills.wroteAsset(product.id, options.opencodeHome, pluginDest, false);
+  keptSkills.wroteAsset(product.id, options.opencodeHome, hooksDest, false);
   notes.push(`installed OpenCode plugin ${product.id}.ts + ${product.id}-hooks/`);
   return { installed: 1, notes };
 }
@@ -910,6 +917,7 @@ function writeInstallMarker(options: Options, reports: InstallReport[]): void {
       assets: report.assets,
       notes: report.notes,
       ...(skills && skills.length > 0 ? { skills, skillDigests: keptSkills.digestsFor(report.productId, skills) } : {}),
+      ...keptSkills.assetDigestsFor(report.productId),
     });
   }
   const body = {
@@ -1355,8 +1363,14 @@ function runUninstall(options: Options): number {
         report.notes.push(`${path}: not a ${directory ? "plain directory" : "regular file"}; left in place`);
         return;
       }
-      if (options.dryRun) report.notes.push(`would remove ${path}`);
-      else { rmSync(path, { recursive: directory }); report.removed.push(path); }
+      // wicked-installer#115: a hook adapter is removed only while it has the digest its install recorded; else kept.
+      const out = retireAsset(home, path, entry, options.dryRun);
+      if (out.kind === "removed") report.removed.push(path);
+      else if (out.kind === "planned") report.notes.push(out.note);
+      else {
+        report.notes.push(`${out.action.target} ${out.action.detail}`);
+        report.actions = [...(report.actions ?? []), out.action];
+      }
     };
     try {
       const skillsDir = join(home, "skills");
