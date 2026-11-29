@@ -5,6 +5,16 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex, OpenCode, Pi and Antigravity keep a skill dir you made (#100).** Their scripts overwrote a same-named skill
+  dir the installer had not written, kept no backup and reported success. Now such a dir is moved to
+  `<host home>/wicked-installer/kept-skills/<name>-<stamp>` first, by one shared move (`src/kept-skills.ts`), and the
+  installer's own recorded copy is still replaced in place. The move is a `collision-moved` action on the product's
+  report whatever the outcome (a copy that fails after the move still names the kept path), it is printed on stderr
+  as it happens, and both the direct path's step and the interactive summary say where the dir went. The direct
+  path now delivers wicked-bus's skills to all five hosts, not only Claude Code.
+
 ## [0.11.6] - 2026-11-29
 
 Release on the train-20 cut 0a977df9, carrying no PRs since 0.11.5. Pairs with wicked-crew 0.22.0 (wicked-core-ts

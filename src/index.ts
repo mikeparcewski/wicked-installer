@@ -405,11 +405,11 @@ function detectedHosts(): CliOption[] {
 }
 
 /**
- * The hosts the direct path gives hostSkills products' skills (installer#92, narrowed by its last codex check): only
- * Claude Code's script moves a person's own same-named skill dir to kept-skills and reports it on every outcome. The
- * other hosts join once their scripts do (wicked-installer#100).
+ * The hosts the direct path gives hostSkills products' skills (installer#92, wicked-installer#100): each one's script
+ * moves a person's own same-named skill dir to kept-skills and reports the move on every outcome. A host script added
+ * later joins once it does the same.
  */
-export const HOST_SKILLS_HOSTS: ReadonlySet<string> = new Set(["claude"]);
+export const HOST_SKILLS_HOSTS: ReadonlySet<string> = new Set(["claude", "codex", "opencode", "pi", "antigravity"]);
 
 /**
  * (installer#87) The direct path installs npm-global products machine-wide and runs no host script, so a product
@@ -467,7 +467,7 @@ export function hostSkillsStep(
     }
   }
   if (held.length > 0) {
-    lines.push(`${names} skills are not added to ${held.map((h) => h.displayName).join(", ")} by this path yet: their scripts would overwrite a same-named skill dir you made (wicked-installer#100)`);
+    lines.push(`${names} skills are not added to ${held.map((h) => h.displayName).join(", ")} by this path yet: their scripts do not yet keep a same-named skill dir you made`);
   }
   console.log("");
   for (const line of lines) console.log(line.startsWith("warning:") ? chalk.yellow(line) : chalk.dim(line));
@@ -621,6 +621,10 @@ export function renderSummary(results: CliRunResult[], productIds: string[]): bo
     // A registered plugin's outcome is a sentence, not a copy count — surface it. A failure's
     // reason (and its fix) is surfaced too: the grid alone only says "failed".
     for (const e of r.entries) {
+      // wicked-installer#100: a same-named skill dir moved aside is named with where it went, whatever the outcome.
+      for (const a of (e.actions ?? []).filter((x) => x.kind === "collision-moved")) {
+        notes.push(`${chalk.yellow(r.displayName + ":")} ${a.target ?? "?"}: ${a.detail ?? "moved to wicked-installer/kept-skills/"}`);
+      }
       if (!e.success && e.message) {
         notes.push(`${chalk.red(`${e.displayName ?? e.productId} (${r.displayName}) failed:`)} ${e.message}`);
       } else if (getProduct(e.productId)?.type === "claude-plugin" && e.message) {

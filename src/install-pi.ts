@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 // The one sanctioned shared module (INTERFACE.md §15): dependency-free lifecycle predicate.
 import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage } from "./release-binary.js";
+import { KeptSkills } from "./kept-skills.js";
 
 type ProductStatus = "stable" | "active" | "preview" | "design" | "retired";
 type ProductType = "npm-cli" | "npm-lib" | "mcp-binary" | "claude-plugin" | "desktop-binary";
@@ -90,6 +91,8 @@ interface InstallReport {
   pending?: string[];
   assets: AssetCounts;
   notes: string[];
+  /** wicked-installer#100: a same-named skill dir moved to kept-skills (`collision-moved`), on every outcome. */
+  actions?: unknown[];
 }
 
 interface PackageSource {
@@ -676,6 +679,7 @@ function copySkills(product: Product, root: string, options: Options): number {
     const originalName = readSkillName(skillRoot);
     const nextName = piSkillName(product.id, originalName ?? "", rel);
     const dest = join(options.piHome, "skills", sanitizePathPart(nextName));
+    keptSkills.keepUnrecorded(product.id, options.piHome, dest, previousMarkerEntries(join(options.piHome, "wicked-installer", "pi-install.json")).find((e) => e.id === product.id)?.skills, options.dryRun);
     copyTree(skillRoot, dest, options);
     rewriteCopiedSkillName(dest, originalName, nextName, options);
     recordCopiedSkill(product.id, sanitizePathPart(nextName));
@@ -742,6 +746,9 @@ function copyPiAssets(product: Product, root: string, options: Options): { asset
     notes: extension.notes,
   };
 }
+
+/** wicked-installer#100: an unrecorded same-named skill dir is moved to kept-skills, never overwritten. */
+const keptSkills = new KeptSkills();
 
 /** Skill dir names copied per product in this run — recorded in the marker so `status` can check each one. */
 const copiedSkills = new Map<string, string[]>();
@@ -1119,7 +1126,7 @@ async function main(): Promise<void> {
 
   const reports: InstallReport[] = [];
   for (const product of products) {
-    reports.push(await installOne(product, options));
+    reports.push(keptSkills.attach(await installOne(product, options)));
   }
   writeInstallMarker(options, reports);
 

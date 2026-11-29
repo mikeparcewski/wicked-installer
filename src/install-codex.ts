@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 // The one sanctioned shared module (INTERFACE.md §15): dependency-free lifecycle predicate.
 import { isInstallable, retiredRefusal } from "./types.js";
+import { KeptSkills } from "./kept-skills.js";
 import { acquireFromRelease, cargoMissingMessage } from "./release-binary.js";
 
 type ProductStatus = "stable" | "active" | "preview" | "design" | "retired";
@@ -100,6 +101,8 @@ interface InstallReport {
   skills?: string[];
   /** The Codex plugin this run registered (the plugin path). */
   codexPlugin?: CodexPluginRecord;
+  /** wicked-installer#100: a same-named skill dir moved to kept-skills (`collision-moved`), on every outcome. */
+  actions?: unknown[];
 }
 
 /** What the plugin path registered, kept in the marker so a re-run can tell its own marketplace. */
@@ -1308,8 +1311,14 @@ function collectSkillRoots(root: string): string[] {
   return [...roots];
 }
 
-/** Copy every skill root into <codexHome>/skills; returns the destination directory names. */
-function copySkills(product: Product, root: string, options: Options): string[] {
+/** wicked-installer#100: an unrecorded same-named skill dir is moved to kept-skills, never overwritten. */
+const keptSkills = new KeptSkills();
+
+/**
+ * Copy every skill root into <codexHome>/skills; returns the destination directory names. `recorded` is this product's
+ * prior marker `skills` (absent when the marker is unreadable: then nothing there is proven the installer's).
+ */
+function copySkills(product: Product, root: string, options: Options, recorded: unknown): string[] {
   const roots = collectSkillRoots(root);
   const names: string[] = [];
 
@@ -1320,6 +1329,7 @@ function copySkills(product: Product, root: string, options: Options): string[] 
     const nextName = codexSkillName(product.id, originalName ?? "", rel);
     const dirName = sanitizePathPart(nextName);
     const dest = join(options.codexHome, "skills", dirName);
+    keptSkills.keepUnrecorded(product.id, options.codexHome, dest, recorded, options.dryRun);
     copyTree(skillRoot, dest, options);
     rewriteCopiedSkillName(dest, originalName, nextName, options);
     names.push(dirName);
@@ -1905,7 +1915,7 @@ async function installOne(product: Product, options: Options, prior: MarkerProdu
     source = stageProduct(product, options);
     let copied: string[] = [];
     if (source) {
-      copied = copySkills(product, source.root, options);
+      copied = copySkills(product, source.root, options, prior?.skills);
       assets = { skills: copied.length };
       notes.push(`assets source: ${source.source}`);
       // Loose skills an earlier run copied that this release no longer ships.
@@ -2413,7 +2423,7 @@ async function main(): Promise<void> {
   for (const product of products) {
     // An unreadable marker proves no ownership: prune nothing it might have recorded.
     const prior = marker?.warning ? undefined : previous.find((p) => p.id === product.id);
-    const report = await installOne(product, options, prior);
+    const report = keptSkills.attach(await installOne(product, options, prior));
     if (marker?.warning) report.notes.push(marker.warning);
     reports.push(report);
   }
