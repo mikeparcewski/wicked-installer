@@ -761,7 +761,10 @@ function codexMcpGet(name: string, options: Options): { state: "absent" } | { st
  * `entry` (wicked-installer#117): the server's own text, its `[mcp_servers.<name>]` table and subtables with every
  * line of a multi-line value, and what it holds: the keys of its own table and whether it has a subtable.
  */
-type ConfigTable = { lines: string[]; commandLine: number; entry: { text: string; keys: string[]; subtables: boolean } } | "none" | { ambiguous: string };
+type ConfigEntry = { text: string; keys: string[]; subtables: boolean };
+// An entry with no single-line command (an HTTP server's `url`, say) is `ambiguous` for the command repair but still
+// carries its `entry`, which a removal can keep a copy of.
+type ConfigTable = { lines: string[]; commandLine: number; entry: ConfigEntry } | "none" | { ambiguous: string; entry?: ConfigEntry };
 
 // A small TOML reader for exactly what the repair needs: the decoded key path of every table
 // header and key/value line (bare, "basic" with escapes, 'literal' segments), with values,
@@ -854,6 +857,9 @@ function openValueAfter(line: string, pos: number): OpenValue | undefined {
   while (line[i] === " " || line[i] === "\t") i += 1;
   if (line.startsWith(TRIPLE_BASIC, i)) return tripleBasicClose(line, i + 3) >= 0 ? undefined : { kind: "basic3" };
   if (line.startsWith(TRIPLE_LITERAL, i)) return line.indexOf(TRIPLE_LITERAL, i + 3) >= 0 ? undefined : { kind: "literal3" };
+  // wicked-installer#117: an inline table is one line in TOML unless a multi-line string sits inside it, which this
+  // reader does not follow: refuse rather than mistake that string's lines for headers or keys.
+  if (line[i] === "{" && (line.includes(TRIPLE_BASIC, i) || line.includes(TRIPLE_LITERAL, i))) throw new TomlScanError("multi-line string inside an inline table");
   if (line[i] === "[") {
     const depth = scanBrackets(line, i, 0);
     return depth > 0 ? { kind: "array", depth } : undefined;
@@ -934,9 +940,10 @@ function findConfigServerTable(text: string, name: string): ConfigTable {
   if (open) return { ambiguous: "config.toml ends inside a multi-line value" };
   if (starts.length > 1) return { ambiguous: `[mcp_servers.${name}] appears ${starts.length} times` };
   if (starts.length === 0) return sawSubtable ? { ambiguous: `only subtables of [mcp_servers.${name}] exist` } : "none";
-  if (badCommand) return { ambiguous: `the command line of [mcp_servers.${name}] is not a single quoted string` };
-  if (commandLine < 0) return { ambiguous: `[mcp_servers.${name}] has no command line` };
-  return { lines, commandLine, entry: { text: `${own.join("\n").trimEnd()}\n`, keys, subtables: sawSubtable } };
+  const entry = { text: `${own.join("\n").trimEnd()}\n`, keys, subtables: sawSubtable };
+  if (badCommand) return { ambiguous: `the command line of [mcp_servers.${name}] is not a single quoted string`, entry };
+  if (commandLine < 0) return { ambiguous: `[mcp_servers.${name}] has no command line`, entry };
+  return { lines, commandLine, entry };
 }
 
 /**
@@ -2169,7 +2176,7 @@ function keepCodexEntry(home: string, name: string, dryRun: boolean, ownsArgs: b
   }
   const table = findConfigServerTable(text, name);
   if (table === "none") return {};
-  if ("ambiguous" in table) return { refuse: `${name} in ${file} cannot be read with certainty (${table.ambiguous}), so a copy of its settings cannot be kept first` };
+  if (!table.entry) return { refuse: `${name} in ${file} cannot be read with certainty (${"ambiguous" in table ? table.ambiguous : "unknown form"}), so a copy of its settings cannot be kept first` };
   const mine = (k: string) => k === "command" || (ownsArgs && k === "args");
   if (!table.entry.subtables && table.entry.keys.every(mine)) return {};
   if (dryRun) return { note: `would keep a copy of ${name}'s settings in wicked-installer/kept-skills/ first` };
@@ -2403,7 +2410,8 @@ function runUninstall(options: Options): number {
       }
       if (id.startsWith("mcp-server:")) {
         const result = codexMcpEntry({ sub: "remove", key: id.slice("mcp-server:".length), args: [], homes: [home], dryRun: options.dryRun, json: false, force: false });
-        if (result.result === "failed") throw new Error(result.detail);
+        // A server handed back (`manual`) is still registered: the uninstall is incomplete, and its record stays.
+        if (result.result === "failed" || result.result === "manual") throw new Error(result.detail);
         if (result.result === "removed") report.removed.push(result.detail);
         else report.notes.push(result.detail);
       } else {

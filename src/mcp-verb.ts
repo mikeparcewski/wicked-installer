@@ -134,9 +134,10 @@ export function printMcpHelp(): void {
     "codex replaces it; opencode has no `mcp remove` (remove reports manual);",
     "pi and antigravity report unsupported (no stated MCP target, INTERFACE §8.3).",
     "",
-    "No --env: an entry created here carries NO environment (an existing entry's environment is kept as you set it).",
-    "The CLI launches the server with your shell environment; export the secret the server's documentation names",
-    "there. No secret value is ever written by this verb.",
+    "No --env: an entry created here carries NO environment, and this verb takes no secret value. An existing entry's",
+    "own settings are kept: opencode keeps them in place; a codex entry being replaced has them copied first to",
+    "wicked-installer/kept-skills/ (mode 0600), since `codex mcp add` drops them. The CLI launches the server with",
+    "your shell environment; export the secret the server's documentation names there.",
     "",
     "Exit: 0 when no CLI failed (skipped/unsupported/manual are not failures), 1 otherwise, 2 for bad arguments.",
   ].join("\n"));

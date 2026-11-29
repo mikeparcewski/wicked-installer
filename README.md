@@ -291,11 +291,12 @@ this installer did not write, and `--<cli>-home <dir>` points at a non-default h
 | CLI | How |
 |---|---|
 | Claude Code | `mcpServers.<key>` in `.claude.json` (backup, atomic write, recorded as `mcp-server:<key>` so `status`/`uninstall` see it) |
-| Codex | `codex mcp add` / `codex mcp remove` |
-| OpenCode | `opencode mcp add`; remove is a manual step (opencode has no `mcp remove`) |
+| Codex | `codex mcp add` / `codex mcp remove`; an entry's own settings (env, timeouts) are copied to `wicked-installer/kept-skills/` before codex drops them |
+| OpenCode | `opencode mcp add` for a new entry; an existing entry gets its command updated in place, other settings kept; remove is a manual step (opencode has no `mcp remove`) |
 | Pi, Antigravity | `unsupported` — no stated MCP target |
 
-There is no `--env`: the entry carries no environment, and the CLI launches the server with
+There is no `--env`: an entry this creates carries no environment (an existing entry's own settings are
+kept, as above), and the CLI launches the server with
 your shell environment — export the secret the server's documentation names there. `--json`
 prints one envelope `{verb, key, command, args, dryRun, clis: [{cli, result, target, detail}]}`;
 exit 0 unless a CLI failed, 2 for bad arguments. Contract: INTERFACE.md §12.5.

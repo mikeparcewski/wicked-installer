@@ -403,3 +403,43 @@ test("mcp verb codex (#117): an entry the scanner cannot place with certainty is
     assert.deepEqual(keptIn(home), []);
   } finally { rmSync(w.home, { recursive: true, force: true }); }
 });
+
+// xreview r2 on #119.
+test("mcp verb codex (#117): a multi-line string inside an inline table is refused whole; an HTTP entry is removed after its copy", () => {
+  const w = world();
+  try {
+    const home = join(w.home, ".codex"); mkdirSync(home, { recursive: true });
+    const config = join(home, "config.toml");
+    const log = join(w.home, "calls");
+    const remove = () => run(w, "central", ["mcp", "remove", "acme-notes", "--cli", "codex", "--codex-home", home, "--json"], { CODEX_STUB_LOG: log });
+    // Valid TOML whose string lines look like a header and a key: the reader must not take them as such.
+    const inline = '[mcp_servers.acme-notes]\ncommand = "node"\nenv = { NOTE = """\n[section]\nignored = \'#""" }\n';
+    writeFileSync(config, inline);
+    const r1 = remove();
+    assert.equal(json(r1).clis[0].result, "manual", r1.stdout);
+    assert.equal(readFileSync(config, "utf8"), inline);
+    assert.deepEqual(keptIn(home), []);
+
+    const http = '[mcp_servers.acme-notes]\nurl = "https://example.invalid/mcp"\n';
+    writeFileSync(config, http);
+    const r2 = remove();
+    assert.equal(json(r2).clis[0].result, "removed", r2.stdout);
+    const kept = keptIn(home);
+    assert.equal(kept.length, 1, r2.out);
+    assert.match(readFileSync(kept[0], "utf8"), /url = "https:\/\/example\.invalid\/mcp"/);
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});
+
+test("uninstall codex (#117): a recorded mcp-server entry the verb hands back keeps its marker record, and the uninstall says it is incomplete", () => {
+  const w = world();
+  try {
+    const m = marker(w, "codex", [{ id: "mcp-server:acme-notes", success: true, skipped: false, assets: { skills: 0 }, notes: ["mcp upsert acme-notes"] }]);
+    const config = join(m.home, "config.toml");
+    const original = '[mcp_servers.acme-notes]\ncommand = "node"\n\n[mcp_servers]\nacme-notes.startup_timeout_sec = 30\n';
+    writeFileSync(config, original);
+    const r = run(w, "codex", ["uninstall", "--all", "--json"]);
+    assert.notEqual(r.status, 0, r.out);
+    assert.equal(readFileSync(config, "utf8"), original);
+    assert.ok(JSON.parse(readFileSync(m.file, "utf8")).products.some((p) => p.id === "mcp-server:acme-notes"), "the record stays, so a later uninstall still knows the server");
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});

@@ -1254,7 +1254,6 @@ const OPENCODE_NUMERIC = /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$|^\s*0x[0-9a
 /** wicked-installer#117: set an existing entry's type and command in `file`, keeping every other key the person set. */
 function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpArgs, entry: (result: McpResult, detail: string, target?: string) => McpEntry): McpEntry {
   const command = [a.command ?? "", ...a.args];
-  if (a.dryRun) return entry("planned", `would be updated in place in ${file}: command ${JSON.stringify(command)}, every other setting kept`, file);
   let raw: string;
   let cfg: Record<string, unknown>;
   try {
@@ -1274,6 +1273,8 @@ function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpAr
   if (server.type !== undefined && server.type !== "local") {
     return entry("manual", `"${a.key}" in ${file} is a ${JSON.stringify(server.type)} server, not a local one; change it by hand if it should run ${JSON.stringify(command)}`, file);
   }
+  // A dry run reads and checks exactly as the real run does, so its preview never promises a write that is refused.
+  if (a.dryRun) return entry("planned", `would be updated in place in ${file}: command ${JSON.stringify(command)}, every other setting kept`, file);
   server.type = "local";
   server.command = command;
   try {

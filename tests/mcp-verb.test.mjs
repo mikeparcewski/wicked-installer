@@ -559,6 +559,8 @@ test("opencode (#117, xreview r1): the in-place update keeps the config's 0600 m
 
     const remote = JSON.stringify({ mcp: { [KEY]: { type: "remote", url: "https://example.invalid/mcp" } } });
     writeFileSync(file, remote);
+    const dry = one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--dry-run", "--json"));
+    assert.equal(dry.result, "manual", "a dry run previews the same refusal (xreview r2)");
     const r = up();
     assert.equal(r.result, "manual", r.detail);
     assert.match(r.detail, /"remote" server, not a local one/);
