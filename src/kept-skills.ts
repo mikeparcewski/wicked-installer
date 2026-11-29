@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 
 export interface KeptAction {
   kind: "collision-moved";
@@ -23,10 +23,10 @@ export interface KeptAction {
 }
 
 /** The kind of entry at `abs`, never following a link; undefined when nothing is there. */
-function entryKind(abs: string): "dir" | "link" | "other" | undefined {
+function entryKind(abs: string): "dir" | "file" | "link" | "other" | undefined {
   try {
     const st = lstatSync(abs);
-    return st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "other";
+    return st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : st.isFile() ? "file" : "other";
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw err;
@@ -86,23 +86,55 @@ export function dirDigest(abs: string): string {
   return hash.digest("hex");
 }
 
-/** The marker entry fields this module reads: the skill dir names a product owns and their digests as written. */
+/** The marker entry fields this module reads: the skill dir names a product owns, their digests, and asset digests. */
 export interface SkillRecord {
   skills?: unknown;
   skillDigests?: unknown;
-  [key: string]: unknown; // any marker entry shape is accepted; only these two keys are read
+  assetDigests?: unknown;
+  [key: string]: unknown; // any marker entry shape is accepted; only these keys are read
 }
 
-/** True only for a real dir whose name `prior` records and whose digest still matches the recorded one. */
-function provablyOwn(dest: string, prior: SkillRecord | undefined): boolean {
+/** What a marker entry says about one installed path: whether it records it, and the digest it had when written. */
+interface Owned {
+  recorded: boolean;
+  digest: unknown;
+}
+
+/** A skill dir: recorded by name in `skills`, its digest in `skillDigests` (#100). */
+function skillOwned(prior: SkillRecord | undefined, dest: string): Owned {
   const name = basename(dest);
-  if (!Array.isArray(prior?.skills) || !prior.skills.includes(name)) return false;
-  const want = (prior.skillDigests as Record<string, unknown> | undefined)?.[name];
-  if (typeof want !== "string" || entryKind(dest) !== "dir") return false;
+  return {
+    recorded: Array.isArray(prior?.skills) && prior.skills.includes(name),
+    digest: (prior?.skillDigests as Record<string, unknown> | undefined)?.[name],
+  };
+}
+
+/** The key an asset is recorded under: its path relative to the host home, with `/` separators. */
+function assetKey(home: string, abs: string): string {
+  return relative(home, abs).split(sep).join("/");
+}
+
+/** Any other installed file or dir (a hook adapter, wicked-installer#115): its digest in `assetDigests`. */
+function assetOwned(prior: SkillRecord | undefined, home: string, dest: string): Owned {
+  const digest = (prior?.assetDigests as Record<string, unknown> | undefined)?.[assetKey(home, dest)];
+  return { recorded: digest !== undefined, digest };
+}
+
+/** A file's digest is the sha256 of its bytes; a dir's is dirDigest. Throws when it cannot be read. */
+export function pathDigest(abs: string): string {
+  const kind = entryKind(abs);
+  if (kind === "dir") return dirDigest(abs);
+  if (kind === "file") return createHash("sha256").update(readFileSync(abs)).digest("hex");
+  throw new Error(`${abs}: not a regular file or directory`);
+}
+
+/** True only for a real file or dir whose record carries a digest it still has. */
+function provablyOwn(dest: string, owned: Owned): boolean {
+  if (!owned.recorded || typeof owned.digest !== "string") return false;
   try {
-    return dirDigest(dest) === want;
+    return pathDigest(dest) === owned.digest;
   } catch {
-    return false; // an unreadable dir is not proof
+    return false; // an unreadable or odd entry is not proof
   }
 }
 
@@ -112,13 +144,13 @@ export type Retired =
   | { kind: "planned"; note: string };
 
 /**
- * wicked-installer#113, uninstall: a recorded skill dir is deleted only while it is provably this product's unchanged
+ * Uninstall (wicked-installer#113, #115): a recorded path is deleted only while it is provably this product's unchanged
  * copy (the same provablyOwn check install uses). Anything else (edited since, or recorded without a digest) is moved
  * to kept-skills, printed on stderr at once, and returned as a `collision-moved` action. --dry-run changes nothing.
- * The caller has already checked `path` is a plain recorded dir under the host's skills dir.
+ * The caller has already checked `path` is a plain file or dir the marker records.
  */
-export function retireSkillDir(home: string, path: string, prior: SkillRecord | undefined, dryRun: boolean): Retired {
-  const own = provablyOwn(path, prior);
+function retire(home: string, path: string, owned: Owned, dryRun: boolean): Retired {
+  const own = provablyOwn(path, owned);
   if (dryRun) return { kind: "planned", note: own ? `would remove ${path}` : `would move ${path} to wicked-installer/kept-skills/ (changed since installed, or recorded without a digest)` };
   if (own) {
     rmSync(path, { recursive: true });
@@ -129,25 +161,44 @@ export function retireSkillDir(home: string, path: string, prior: SkillRecord | 
   return { kind: "kept", kept, action: { kind: "collision-moved", target: path, result: "ok", detail: `changed since installed, or recorded without a digest; moved to ${kept} instead of removed` } };
 }
 
+/** Uninstall of a recorded skill dir (#113). */
+export function retireSkillDir(home: string, path: string, prior: SkillRecord | undefined, dryRun: boolean): Retired {
+  return retire(home, path, skillOwned(prior, path), dryRun);
+}
+
+/** Uninstall of a recorded asset, a hook adapter file or dir (#115). */
+export function retireAsset(home: string, path: string, prior: SkillRecord | undefined, dryRun: boolean): Retired {
+  return retire(home, path, assetOwned(prior, home, path), dryRun);
+}
+
 /** One run's moves and written digests, per product. */
 export class KeptSkills {
   private readonly moved = new Map<string, KeptAction[]>();
   private readonly written = new Map<string, Map<string, string>>();
+  private readonly writtenAssets = new Map<string, Map<string, string>>();
 
   /**
-   * Before a skill is copied to `dest`: when something is there and it is not provably this product's unchanged copy
-   * (see provablyOwn), move it aside and record the action. `prior` is the product's entry in the host's marker
-   * (undefined when there is none or it is unreadable). --dry-run moves nothing.
+   * Before something is written to `dest`: when an entry is there and it is not provably this product's unchanged copy
+   * (see provablyOwn), move it aside and record the action. --dry-run moves nothing.
    */
-  keepUnlessOwn(productId: string, home: string, dest: string, prior: SkillRecord | undefined, dryRun: boolean): void {
-    if (dryRun || entryKind(dest) === undefined || provablyOwn(dest, prior)) return;
-    const recorded = Array.isArray(prior?.skills) && prior.skills.includes(basename(dest));
+  private keep(productId: string, home: string, dest: string, owned: Owned, noun: string, dryRun: boolean): void {
+    if (dryRun || entryKind(dest) === undefined || provablyOwn(dest, owned)) return;
     const kept = keepAside(home, dest);
     // stdout stays pure for --json.
     console.error(`kept ${dest} at ${kept}`);
-    const why = recorded ? "a skill dir this installer wrote that changed since (or was recorded without a digest)" : "a skill dir this installer did not write";
+    const why = owned.recorded ? `a ${noun} this installer wrote that changed since (or was recorded without a digest)` : `a ${noun} this installer did not write`;
     const action: KeptAction = { kind: "collision-moved", target: dest, result: "ok", detail: `${why}; moved to ${kept} before the install` };
     this.moved.set(productId, [...(this.moved.get(productId) ?? []), action]);
+  }
+
+  /** A skill dir about to be copied to `dest`. `prior` is the product's marker entry (undefined: none or unreadable). */
+  keepUnlessOwn(productId: string, home: string, dest: string, prior: SkillRecord | undefined, dryRun: boolean): void {
+    this.keep(productId, home, dest, skillOwned(prior, dest), "skill dir", dryRun);
+  }
+
+  /** A hook adapter file or dir about to be written at `dest` (#115). */
+  keepAssetUnlessOwn(productId: string, home: string, dest: string, prior: SkillRecord | undefined, dryRun: boolean): void {
+    this.keep(productId, home, dest, assetOwned(prior, home, dest), "hook adapter", dryRun);
   }
 
   /** After a skill dir is written (and its SKILL.md name rewritten): remember its digest for the marker. */
@@ -156,6 +207,14 @@ export class KeptSkills {
     const map = this.written.get(productId) ?? new Map<string, string>();
     map.set(basename(dest), dirDigest(dest));
     this.written.set(productId, map);
+  }
+
+  /** After a hook adapter file or dir is written: remember its digest for the marker's `assetDigests` (#115). */
+  wroteAsset(productId: string, home: string, dest: string, dryRun: boolean): void {
+    if (dryRun) return;
+    const map = this.writtenAssets.get(productId) ?? new Map<string, string>();
+    map.set(assetKey(home, dest), pathDigest(dest));
+    this.writtenAssets.set(productId, map);
   }
 
   /**
@@ -172,6 +231,12 @@ export class KeptSkills {
       if (typeof d === "string") out[name] = d;
     }
     return out;
+  }
+
+  /** The marker's `assetDigests` spread: the adapters this run wrote, or nothing when it wrote none. */
+  assetDigestsFor(productId: string): { assetDigests?: Record<string, string> } {
+    const now = this.writtenAssets.get(productId);
+    return now && now.size > 0 ? { assetDigests: Object.fromEntries(now) } : {};
   }
 
   /** Add this product's moves to its report, whatever the report's outcome. */
