@@ -187,10 +187,11 @@ reports that host as not installed. A removal failure exits 1 and keeps the fail
 
 Removal checks recorded skill names and their `SKILL.md` signatures, leaving symlinks and
 changed skills in place. Old markers without skill names use the product prefix and the same
-signature check. OpenCode and Pi hook adapters are removed when recorded. OpenCode MCP entries
+signature check. OpenCode and Pi hook adapters are removed when recorded and unchanged since the
+install; an edited one is moved to `wicked-installer/kept-skills/` and reported. OpenCode MCP entries
 are removed only when they run the product binary directly; other commands need manual removal.
 Removing an OpenCode MCP entry rewrites its config as JSON and drops JSONC comments, as the
-install-time `skills.paths` write does; the removal report states when this happens.
+install-time `skills.paths` write does; the install and removal reports both state when this happens.
 Codex removes recorded plugins and removes a marketplace only when the installer added it and
 no remaining marker entry uses it. Claude plugins are unregistered through `claude plugin uninstall`
 with the config dir pinned; the Claude marketplace stays, with its removal command reported.

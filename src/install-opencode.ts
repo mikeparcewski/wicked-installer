@@ -791,6 +791,14 @@ function stripJsonc(text: string): string {
   return out;
 }
 
+/**
+ * What a rewrite of an OpenCode config costs the person, said the same way by install and uninstall: the file is
+ * rewritten as plain JSON, so its JSONC comments are gone. Comments are claimed lost only when `raw` had some.
+ */
+function jsoncRewriteNote(label: string, raw: string): string {
+  return `${label} rewritten as JSON${stripJsonc(raw) === raw ? "" : "; JSONC comments dropped"}`;
+}
+
 // Atomic JSON write: serialize to a sibling temp file, then rename over the target so a
 // crash mid-write can never leave the user's config truncated (INTERFACE.md §8.2 spirit).
 function writeJsonAtomic(file: string, value: unknown): void {
@@ -806,8 +814,9 @@ function writeJsonAtomic(file: string, value: unknown): void {
 // ~/.claude and ~/.agents (verified against the opencode 1.17.x binary; config shape is
 // "skills": { "paths": [...], "urls": [...] }). Without this the copied skills are inert.
 // Idempotent, dry-run-aware, and parse-failure-safe (never corrupts an unreadable config).
-function registerSkillsPath(options: Options): string[] {
+function registerSkillsPath(options: Options): { notes: string[]; rewrote?: string } {
   const notes: string[] = [];
+  let raw: string | undefined;
   const skillsDir = join(options.opencodeHome, "skills");
 
   // Prefer an existing config file (the real one is .jsonc); seed .jsonc if neither exists.
@@ -818,17 +827,16 @@ function registerSkillsPath(options: Options): string[] {
 
   if (options.dryRun) {
     notes.push(`would register ${skillsDir} in ${label} skills.paths`);
-    return notes;
+    return { notes };
   }
 
   let cfg: Record<string, unknown>;
   if (existsSync(target)) {
-    let raw: string;
     try {
       raw = readFileSync(target, "utf8");
     } catch (err) {
       notes.push(`could not read ${label} (${err instanceof Error ? err.message : String(err)}); register ${skillsDir} in skills.paths manually`);
-      return notes;
+      return { notes };
     }
     try {
       const parsed = JSON.parse(stripJsonc(raw)) as unknown;
@@ -839,7 +847,7 @@ function registerSkillsPath(options: Options): string[] {
     } catch (err) {
       // Do NOT rewrite a config we cannot parse — leave it byte-for-byte and tell the user.
       notes.push(`${label} is not parseable (${err instanceof Error ? err.message : String(err)}); left untouched — register ${skillsDir} in skills.paths manually`);
-      return notes;
+      return { notes };
     }
   } else {
     cfg = { $schema: "https://opencode.ai/config.json" };
@@ -852,7 +860,7 @@ function registerSkillsPath(options: Options): string[] {
   const already = paths.some((p) => typeof p === "string" && resolve(expandHome(p)) === resolve(skillsDir));
   if (already) {
     notes.push(`skills.paths already registers ${skillsDir}`);
-    return notes;
+    return { notes };
   }
 
   paths.push(skillsDir);
@@ -863,10 +871,15 @@ function registerSkillsPath(options: Options): string[] {
     writeJsonAtomic(target, cfg);
   } catch (err) {
     notes.push(`failed to write ${label} (${err instanceof Error ? err.message : String(err)}); register ${skillsDir} in skills.paths manually`);
-    return notes;
+    return { notes };
   }
   notes.push(`registered ${skillsDir} in ${label} skills.paths`);
-  return notes;
+  if (raw === undefined) return { notes };
+  // An existing config is rewritten as JSON: say so (stderr too, which the central summary passes through).
+  const rewrote = jsoncRewriteNote(label, raw);
+  notes.push(rewrote);
+  console.error(`${target}: ${rewrote}`);
+  return { notes, rewrote };
 }
 
 /** wicked-installer#100: an unrecorded same-named skill dir is moved to kept-skills, never overwritten. */
@@ -968,6 +981,7 @@ async function installOne(product: Product, options: Options): Promise<InstallRe
       notes.push(...registerOpencodeMcp(product, options));
     }
 
+    let configRewrite: string | undefined;
     source = stageProduct(product, options);
     if (source) {
       const result = copyOpencodeAssets(product, source.root, options);
@@ -976,7 +990,9 @@ async function installOne(product: Product, options: Options): Promise<InstallRe
       // OpenCode won't load <home>/skills unless it's declared in the config's
       // skills.paths, so register it after any skills actually land.
       if (assets.skills > 0) {
-        notes.push(...registerSkillsPath(options));
+        const registered = registerSkillsPath(options);
+        notes.push(...registered.notes);
+        configRewrite = registered.rewrote;
       }
       notes.push(`assets source: ${source.source}`);
     } else {
@@ -992,7 +1008,7 @@ async function installOne(product: Product, options: Options): Promise<InstallRe
       displayName: product.displayName,
       success: true,
       skipped,
-      message: `${product.displayName}: ${skipped ? "manual step noted" : delivery} (${assetSummary})${pending.length > 0 ? " — runtime pending" : ""}`,
+      message: `${product.displayName}: ${skipped ? "manual step noted" : delivery} (${assetSummary})${pending.length > 0 ? " — runtime pending" : ""}${configRewrite ? `; ${configRewrite}` : ""}`,
       delivery,
       pending,
       assets,
@@ -1409,7 +1425,8 @@ function runUninstall(options: Options): number {
         const state = opencodeMcpRead(configFile, a);
         if (state.state === "error") throw new Error(state.detail);
         if (state.found.length) {
-          const cfg = JSON.parse(stripJsonc(readFileSync(configFile, "utf8"))) as Record<string, unknown>;
+          const raw = readFileSync(configFile, "utf8");
+          const cfg = JSON.parse(stripJsonc(raw)) as Record<string, unknown>;
           const mcp = asObject(cfg.mcp)!;
           const binary = product.install.crate ?? product.install.package ?? id;
           let changed = false;
@@ -1423,7 +1440,7 @@ function runUninstall(options: Options): number {
           }
           if (changed) {
             writeJsonAtomic(configFile, cfg);
-            report.message += "; config rewritten as JSON; JSONC comments dropped";
+            report.message += `; ${jsoncRewriteNote(basename(configFile), raw)}`;
           }
         }
       }

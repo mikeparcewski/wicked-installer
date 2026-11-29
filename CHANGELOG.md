@@ -14,6 +14,9 @@ All notable changes to wicked-installer are documented here. The format follows
   adapter only while it is unchanged; an edited one is moved to `<host home>/wicked-installer/kept-skills/` and the
   report says where. A record from before this has no digest, so the first re-install or uninstall keeps the old
   adapter aside once.
+- **OpenCode install says when it drops JSONC comments (#115).** Registering `skills.paths` rewrites an existing
+  `opencode.jsonc` as JSON. The install report (and stderr) now says so, and names lost comments only when the file
+  had some, as uninstall does.
 
 - **Uninstall on Codex, OpenCode, Pi and Antigravity keeps a skill dir you edited (#113).** It used to delete a
   recorded skill dir whose `SKILL.md` body you had changed, with no backup. Now a recorded dir is removed only while it

@@ -168,7 +168,7 @@ test("uninstall opencode: removes only a direct product binary registration", ()
         assert.equal(JSON.parse(after).mcp.servers["wicked-estate"], undefined);
         assert.deepEqual(JSON.parse(after).skills.paths, [m.skills]);
         assert.doesNotMatch(after, /user config comment/);
-        assert.match(json(r).reports[0].message, /config rewritten as JSON; JSONC comments dropped/);
+        assert.match(json(r).reports[0].message, /opencode\.json rewritten as JSON; JSONC comments dropped/);
       }
       assert.match(JSON.stringify(json(r)), command === "user-wrapper" ? /manual/ : /skills.paths/);
     } finally { rmSync(w.home, { recursive: true, force: true }); }
