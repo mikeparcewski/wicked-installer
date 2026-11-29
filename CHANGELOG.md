@@ -7,6 +7,15 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Fixed
 
+- **Uninstall on Codex, OpenCode, Pi and Antigravity keeps a skill dir you edited (#113).** It used to delete a
+  recorded skill dir whose `SKILL.md` body you had changed, with no backup. Now a recorded dir is removed only while it
+  still has the digest its install recorded (`skillDigests`, #100), the same check install uses, through one shared
+  `retireSkillDir`. A changed dir is moved to `<host home>/wicked-installer/kept-skills/`, and the report, stderr and
+  the central `uninstall` output say where. A record from before #100 has no digest, so its dirs are kept aside rather
+  than deleted, and so are dirs found by the legacy name-prefix guess.
+
+### Fixed
+
 - **Codex, OpenCode, Pi and Antigravity keep a skill dir you made (#100).** Their scripts overwrote a same-named skill
   dir the installer had not written, kept no backup and reported success. Now such a dir is moved to
   `<host home>/wicked-installer/kept-skills/<name>-<stamp>` first, by one shared move (`src/kept-skills.ts`). So is the
