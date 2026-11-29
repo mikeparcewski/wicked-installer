@@ -361,6 +361,95 @@ for (const [cli, homeFlag, homeRel, skillsRel] of FOUR) {
   }
 }
 
+// wicked-installer#113: uninstall on the four hosts uses the same digest check as install (#100). An edited recorded dir
+// is kept aside with the kept path in the report, never deleted; an unedited one is removed; a pre-digest record is kept.
+for (const [cli, homeFlag, homeRel, skillsRel] of FOUR) {
+  test(`install-${cli}.js uninstall: an edited recorded skill dir is kept in kept-skills, an unedited one is removed, a pre-digest record is kept; --dry-run changes nothing`, { skip: process.platform === "win32" ? "POSIX fixture paths" : false }, () => {
+    const home = mkdtempSync(join(tmpdir(), "wicked-host-skills-"));
+    try {
+      const src = join(home, "src");
+      cpSync(join(ROOT, "tests", "fixtures", "wicked-bus-mini"), join(src, "wicked-bus"), { recursive: true });
+      const hostHome = join(home, homeRel);
+      const skills = join(hostHome, skillsRel);
+      const env = { HOME: home, USERPROFILE: home, PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+      const script = join(ROOT, "dist", `install-${cli}.js`);
+      const install = () => spawnSync(process.execPath, [script, "wicked-bus", "--skip-binaries", "--source-root", src, homeFlag, hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 });
+      const uninstall = (...extra) => spawnSync(process.execPath, [script, "uninstall", "wicked-bus", homeFlag, hostHome, "--json", ...extra], { encoding: "utf8", env, timeout: 60_000 });
+      const keptDir = join(hostHome, "wicked-installer", "kept-skills");
+      const keptNow = () => (existsSync(keptDir) ? readdirSync(keptDir) : []);
+
+      assert.equal(install().status, 0);
+      const emit = join(skills, "wicked-bus-emit");
+      const status = readdirSync(skills).find((d) => /status/.test(d));
+      // The person edits the body of the installed emit skill and keeps its name.
+      writeFileSync(join(emit, "SKILL.md"), `${readFileSync(join(emit, "SKILL.md"), "utf8")}\nMY OWN EDIT\n`);
+
+      const dry = uninstall("--dry-run");
+      assert.equal(dry.status, 0, `${dry.stdout}\n${dry.stderr}`);
+      assert.match(readFileSync(join(emit, "SKILL.md"), "utf8"), /MY OWN EDIT/);
+      assert.ok(existsSync(join(skills, status)), "--dry-run removes nothing");
+      assert.deepEqual(keptNow(), [], "--dry-run moves nothing");
+      assert.match(dry.stdout, /would move .*wicked-bus-emit.* to wicked-installer\/kept-skills\//, dry.stdout);
+
+      const r = uninstall();
+      assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+      const kept = keptNow().filter((d) => d.startsWith("wicked-bus-emit-"));
+      assert.equal(kept.length, 1, `${keptNow().join(", ")}\n${r.stdout}`);
+      assert.match(readFileSync(join(keptDir, kept[0], "SKILL.md"), "utf8"), /MY OWN EDIT/, "the edited dir is kept intact");
+      assert.equal(existsSync(emit), false);
+      assert.equal(existsSync(join(skills, status)), false, "the unedited recorded dir is removed");
+      const rep = JSON.parse(r.stdout).reports.find((e) => e.productId === "wicked-bus");
+      assert.ok(rep.removed.includes(join(skills, status)), JSON.stringify(rep));
+      assert.ok(!rep.removed.includes(emit), JSON.stringify(rep));
+      const moved = (rep.actions ?? []).filter((a) => a.kind === "collision-moved");
+      assert.deepEqual(moved.map((a) => a.target), [emit], JSON.stringify(rep));
+      assert.ok(moved[0].detail.includes(join(keptDir, kept[0])), moved[0].detail);
+      assert.ok(r.stderr.includes(join(keptDir, kept[0])), "the kept path is on stderr at move time");
+
+      // A record from before #100 (no skillDigests): nothing proves the dirs unchanged, so both are kept, none deleted.
+      assert.equal(install().status, 0);
+      const markerFile = join(hostHome, "wicked-installer", MARKER[cli]);
+      const marker = JSON.parse(readFileSync(markerFile, "utf8"));
+      delete marker.products.find((p) => p.id === "wicked-bus").skillDigests;
+      writeFileSync(markerFile, JSON.stringify(marker));
+      const legacy = uninstall();
+      assert.equal(legacy.status, 0, `${legacy.stdout}\n${legacy.stderr}`);
+      const rep2 = JSON.parse(legacy.stdout).reports.find((e) => e.productId === "wicked-bus");
+      assert.deepEqual(rep2.removed, [], JSON.stringify(rep2));
+      assert.equal((rep2.actions ?? []).filter((a) => a.kind === "collision-moved").length, 2, JSON.stringify(rep2));
+      assert.equal(keptNow().length, 3, keptNow().join(", "));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test(`install-${cli}.js uninstall refuses to move an edited skill dir through a planted kept-skills link`, { skip: process.platform === "win32" ? "POSIX symlinks" : false }, () => {
+    const home = mkdtempSync(join(tmpdir(), "wicked-host-skills-"));
+    try {
+      const src = join(home, "src");
+      cpSync(join(ROOT, "tests", "fixtures", "wicked-bus-mini"), join(src, "wicked-bus"), { recursive: true });
+      const hostHome = join(home, homeRel);
+      const env = { HOME: home, USERPROFILE: home, PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+      const script = join(ROOT, "dist", `install-${cli}.js`);
+      assert.equal(spawnSync(process.execPath, [script, "wicked-bus", "--skip-binaries", "--source-root", src, homeFlag, hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 }).status, 0);
+      const emit = join(hostHome, skillsRel, "wicked-bus-emit");
+      writeFileSync(join(emit, "SKILL.md"), `${readFileSync(join(emit, "SKILL.md"), "utf8")}\nMY OWN EDIT\n`);
+      const outside = join(home, "outside");
+      mkdirSync(outside);
+      symlinkSync(outside, join(hostHome, "wicked-installer", "kept-skills"));
+      const r = spawnSync(process.execPath, [script, "uninstall", "wicked-bus", homeFlag, hostHome, "--json"], { encoding: "utf8", env, timeout: 60_000 });
+      assert.notEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(readFileSync(join(emit, "SKILL.md"), "utf8"), /MY OWN EDIT/, "the edited dir stays in place");
+      assert.deepEqual(readdirSync(outside), [], "nothing was moved through the link");
+      const rep = JSON.parse(r.stdout).reports.find((e) => e.productId === "wicked-bus");
+      assert.equal(rep.success, false, JSON.stringify(rep));
+      assert.match(rep.message, /is a symlink; the skill dir was left where it is/, rep.message);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
 test("the four host scripts share one kept-skills move: each imports ./kept-skills.js, which imports node: builtins only (INTERFACE.md §15)", () => {
   for (const cli of ["codex", "opencode", "pi", "antigravity"]) {
     const src = readFileSync(join(ROOT, "src", `install-${cli}.ts`), "utf8");

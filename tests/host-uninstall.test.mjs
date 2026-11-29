@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// wicked-installer#113: uninstall removes a recorded skill dir only while it has the digest the installer recorded. The
+// markers below are written as #100's writer writes them: skillDigests from the shipped dirDigest (src/kept-skills.ts
+// digestsFor, called by each script's writeInstallMarker).
+const { dirDigest } = await import("../dist/kept-skills.js");
 const hosts = { codex: ".codex", opencode: ".config/opencode", pi: ".pi/agent", antigravity: ".gemini" };
 const cleanKeys = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "WICKED_CLAUDE_BIN"];
 function world() {
@@ -30,7 +34,20 @@ function marker(w, cli, products) {
   const file = join(home, "wicked-installer", `${cli}-install.json`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ products }));
-  return { home, file, skills: join(home, ...(cli === "antigravity" ? ["config", "skills"] : ["skills"])) };
+  const m = { home, file, skills: join(home, ...(cli === "antigravity" ? ["config", "skills"] : ["skills"])) };
+  // Call once the skill dirs exist: records each recorded plain dir's digest, as the install did when it wrote it.
+  m.digest = () => {
+    for (const p of products) {
+      if (!Array.isArray(p.skills)) continue;
+      p.skillDigests = {};
+      for (const name of p.skills) {
+        const dir = join(m.skills, name);
+        try { if (lstatSync(dir).isDirectory()) p.skillDigests[name] = dirDigest(dir); } catch { /* absent or odd: no digest */ }
+      }
+    }
+    writeFileSync(file, JSON.stringify({ products }));
+  };
+  return m;
 }
 function skill(base, name, frontmatter = name) {
   mkdirSync(join(base, name), { recursive: true });
@@ -59,6 +76,7 @@ for (const cli of Object.keys(hosts)) {
         mkdirSync(join(m.home, adapter, "wicked-garden-hooks"), { recursive: true });
         writeFileSync(join(m.home, adapter, "wicked-garden.ts"), "adapter");
       }
+      m.digest();
       const before = readFileSync(m.file, "utf8");
       let r = run(w, cli, ["--json", "--dry-run", "uninstall", "--all"]);
       assert.equal(r.status, 0, r.out); assert.equal(readFileSync(m.file, "utf8"), before); assert.ok(existsSync(join(m.skills, "wicked-garden-one")));
@@ -83,6 +101,10 @@ for (const cli of Object.keys(hosts)) {
       const m = marker(w, cli, [{ id: "wicked-garden", assets: { skills: 1 } }]);
       skill(m.skills, "wicked-garden-old"); skill(m.skills, "wicked-garden-changed", "foreign"); skill(m.skills, "foreign");
       let r = run(w, cli, ["uninstall", "--all", "--json"]); assert.equal(r.status, 0, r.out); assert.equal(json(r).reports[0].heuristic, true); assert.ok(!existsSync(join(m.skills, "wicked-garden-old"))); assert.ok(existsSync(join(m.skills, "wicked-garden-changed")));
+      // #113: a name-prefix guess has no digest, so the dir is kept aside, never deleted.
+      const kept = readdirSync(join(m.home, "wicked-installer", "kept-skills"));
+      assert.equal(kept.filter((d) => d.startsWith("wicked-garden-old-")).length, 1, kept.join(", "));
+      assert.deepEqual(json(r).reports[0].removed, []);
       for (const body of ['{bad', '{"products":{}}']) {
         mkdirSync(dirname(m.file), { recursive: true }); writeFileSync(m.file, body);
         r = run(w, cli, ["uninstall", "--all", "--json"]); assert.equal(r.status, 1, r.out); assert.ok(r.out.includes(m.file), r.out); assert.equal(readFileSync(m.file, "utf8"), body);
@@ -153,6 +175,7 @@ test("central uninstall: human output has host headers, report statuses and path
     const names = ["wicked-garden-one", "wicked-garden-two", "wicked-garden-three"];
     const m = marker(w, "pi", [entry("wicked-garden", names)]);
     for (const name of names) skill(m.skills, name);
+    m.digest();
     const r = run(w, "central", ["uninstall", "wicked-garden", "wicked-estate", "--cli", "pi"]);
     assert.equal(r.status, 0, r.out);
     assert.match(r.stdout, /^pi:\n  \[ok\] wicked-garden: uninstalled from Pi\n    removed 3 path\(s\)\n/m);
@@ -160,6 +183,26 @@ test("central uninstall: human output has host headers, report statuses and path
     assert.match(r.stdout, /^  \[skipped\] wicked-estate: not installed on Pi\n    removed 0 path\(s\)$/m);
     assert.ok(!r.stdout.includes(m.skills), "human output omits the removed path list");
     for (const name of names) assert.ok(!r.stdout.includes(name));
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});
+
+test("central uninstall (#113): an edited recorded skill dir is kept aside and the output says where", () => {
+  const w = world();
+  try {
+    const names = ["wicked-garden-one", "wicked-garden-two"];
+    const m = marker(w, "pi", [entry("wicked-garden", names)]);
+    for (const name of names) skill(m.skills, name);
+    m.digest();
+    writeFileSync(join(m.skills, "wicked-garden-one", "SKILL.md"), "---\nname: wicked-garden-one\n---\nMY OWN EDIT\n");
+    const r = run(w, "central", ["uninstall", "wicked-garden", "--cli", "pi"]);
+    assert.equal(r.status, 0, r.out);
+    const keptDir = join(m.home, "wicked-installer", "kept-skills");
+    const kept = readdirSync(keptDir);
+    assert.equal(kept.length, 1, kept.join(", "));
+    assert.equal(readFileSync(join(keptDir, kept[0], "SKILL.md"), "utf8"), "---\nname: wicked-garden-one\n---\nMY OWN EDIT\n");
+    assert.ok(!existsSync(join(m.skills, "wicked-garden-two")), "the unedited dir is removed");
+    assert.match(r.stdout, /removed 1 path\(s\)/);
+    assert.ok(r.stdout.includes(join(keptDir, kept[0])), r.stdout);
   } finally { rmSync(w.home, { recursive: true, force: true }); }
 });
 
@@ -189,7 +232,7 @@ test("uninstall codex: failed CLI output is capped at 300 characters and the ent
 test("central uninstall: dispatches all hosts and unregisters the Claude plugin with its config pinned", () => {
   const w = world();
   try {
-    for (const cli of ["codex", "pi"]) { const m = marker(w, cli, [entry("wicked-garden", ["wicked-garden-one"])]); skill(m.skills, "wicked-garden-one"); }
+    for (const cli of ["codex", "pi"]) { const m = marker(w, cli, [entry("wicked-garden", ["wicked-garden-one"])]); skill(m.skills, "wicked-garden-one"); m.digest(); }
     const cfg = join(w.home, ".claude"); mkdirSync(join(cfg, "plugins"), { recursive: true });
     writeFileSync(join(cfg, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "wicked-garden@wicked-garden": [{ scope: "user", version: "1", installPath: join(cfg, "plugins/cache/wicked-garden/wicked-garden/1") }] } }));
     const log = join(w.home, "claude.log");
