@@ -90,6 +90,7 @@ export function dirDigest(abs: string): string {
 export interface SkillRecord {
   skills?: unknown;
   skillDigests?: unknown;
+  [key: string]: unknown; // any marker entry shape is accepted; only these two keys are read
 }
 
 /** True only for a real dir whose name `prior` records and whose digest still matches the recorded one. */
