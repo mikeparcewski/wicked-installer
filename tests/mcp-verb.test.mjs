@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -538,5 +538,31 @@ test("opencode (#117): the person's keys on an entry are kept: same command conv
     assert.equal(one(off).result, "converged", off.stdout);
     assert.match(one(off).detail, /disabled/);
     assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp[KEY].enabled, false);
+  } finally { sb.cleanup(); }
+});
+
+test("opencode (#117, xreview r1): the in-place update keeps the config's 0600 mode, says a disabled entry stays disabled, and hands back a remote entry", { skip: !POSIX && "stub CLIs are POSIX scripts" }, () => {
+  const sb = sandbox();
+  try {
+    const ocHome = join(sb.tmp, "cfg", "opencode");
+    mkdirSync(ocHome, { recursive: true });
+    const file = join(ocHome, "opencode.jsonc");
+    writeFileSync(file, JSON.stringify({ mcp: { [KEY]: { type: "local", command: ["node", "/old.js"], enabled: false, environment: { ACME_TOKEN: "kept-test-value" } } } })); // ggignore: a made-up test value
+    chmodSync(file, 0o600);
+    const up = () => one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--json"));
+    const moved = up();
+    assert.equal(moved.result, "updated", moved.detail);
+    assert.match(moved.detail, /disabled .*left disabled/);
+    assert.equal(statSync(file).mode & 0o777, 0o600, "a 0600 config holding env secrets stays 0600");
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp[KEY].enabled, false);
+    assert.deepEqual(readdirSync(ocHome).filter((n) => n.includes("wicked-tmp")), [], "no temp file left behind");
+
+    const remote = JSON.stringify({ mcp: { [KEY]: { type: "remote", url: "https://example.invalid/mcp" } } });
+    writeFileSync(file, remote);
+    const r = up();
+    assert.equal(r.result, "manual", r.detail);
+    assert.match(r.detail, /"remote" server, not a local one/);
+    assert.equal(readFileSync(file, "utf8"), remote);
+    assert.equal(adds(sb).length, 0);
   } finally { sb.cleanup(); }
 });

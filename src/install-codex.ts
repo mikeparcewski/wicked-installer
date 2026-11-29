@@ -757,7 +757,11 @@ function codexMcpGet(name: string, options: Options): { state: "absent" } | { st
 // or the backup is restored. A new entry (none in config.toml) is created with `codex mcp add`.
 // ---------------------------------------------------------------------------
 
-type ConfigTable = { lines: string[]; commandLine: number } | "none" | { ambiguous: string };
+/**
+ * `entry` (wicked-installer#117): the server's own text, its `[mcp_servers.<name>]` table and subtables with every
+ * line of a multi-line value, and what it holds: the keys of its own table and whether it has a subtable.
+ */
+type ConfigTable = { lines: string[]; commandLine: number; entry: { text: string; keys: string[]; subtables: boolean } } | "none" | { ambiguous: string };
 
 // A small TOML reader for exactly what the repair needs: the decoded key path of every table
 // header and key/value line (bare, "basic" with escapes, 'literal' segments), with values,
@@ -874,9 +878,13 @@ function findConfigServerTable(text: string, name: string): ConfigTable {
   let commandLine = -1;
   let badCommand = false;
   const isServer = (path: string[]) => path.length >= 2 && path[0] === "mcp_servers" && path[1] === name;
+  const own: string[] = [];
+  const keys: string[] = [];
   try {
     for (let i = 0; i < lines.length; i += 1) {
       const l = lines[i].replace(/\r$/, "");
+      // Every line inside the server's tables, continuation lines of a multi-line value included.
+      if (isServer(table) && !(open === undefined && /^\s*\[/.test(l))) own.push(l);
       if (open) {
         if (open.kind === "array") {
           const depth = scanBrackets(l, 0, open.depth);
@@ -896,6 +904,7 @@ function findConfigServerTable(text: string, name: string): ConfigTable {
         table = path;
         if (arrayTable && path[0] === "mcp_servers" && (path.length === 1 || path[1] === name)) return { ambiguous: "mcp_servers uses an array of tables" };
         if (isServer(path)) {
+          own.push(l);
           if (path.length === 2) starts.push(i);
           else sawSubtable = true;
         }
@@ -904,6 +913,7 @@ function findConfigServerTable(text: string, name: string): ConfigTable {
       const { path, end } = scanKeyPath(l, lead);
       if (l[end] !== "=") throw new TomlScanError("expected = after a key");
       const full = [...table, ...path];
+      if (table.length === 2 && isServer(table)) keys.push(path.join("."));
       open = openValueAfter(l, end + 1);
       // The server's own `command` key (any key spelling), read in this same pass so a
       // multi-line value elsewhere in the table can never be mistaken for a key.
@@ -926,7 +936,7 @@ function findConfigServerTable(text: string, name: string): ConfigTable {
   if (starts.length === 0) return sawSubtable ? { ambiguous: `only subtables of [mcp_servers.${name}] exist` } : "none";
   if (badCommand) return { ambiguous: `the command line of [mcp_servers.${name}] is not a single quoted string` };
   if (commandLine < 0) return { ambiguous: `[mcp_servers.${name}] has no command line` };
-  return { lines, commandLine };
+  return { lines, commandLine, entry: { text: `${own.join("\n").trimEnd()}\n`, keys, subtables: sawSubtable } };
 }
 
 /**
@@ -2141,63 +2151,30 @@ function codexMcpHome(a: McpArgs): string {
 
 /** Read state through `codex mcp get <key> --json`: absent, present-and-equal, present-and-different. */
 /**
- * wicked-installer#117: the text of `[mcp_servers.<name>]` and its subtables in <home>/config.toml, and whether it holds
- * anything this installer does not write: a key other than `command` and `args`, or a subtable (`env`, say). A line it
- * cannot place is kept in the text, and a doubtful key counts as the person's, so a copy is kept rather than lost.
+ * wicked-installer#117: before `codex mcp remove` (or a remove + add) drops a server entry from <home>/config.toml, keep
+ * a copy of it when it holds settings this installer did not write: a key other than `command` (and `args` when the
+ * caller wrote them, or they are empty: the mcp verb writes them, a product install never does), or a subtable such
+ * as `env`. The entry is read
+ * by the same conservative scanner as the command repair, multi-line values included. An entry it cannot place with
+ * certainty (an inline table, dotted keys, a repeated table) is `refuse`: the caller drops nothing and hands it back.
  */
-function codexEntryText(home: string, name: string): { text: string; custom: boolean } | undefined {
-  let raw: string;
+function keepCodexEntry(home: string, name: string, dryRun: boolean, ownsArgs: boolean): { kept?: string; note?: string; refuse?: string } {
+  const file = join(home, "config.toml");
+  let text: string;
   try {
-    raw = readFileSync(join(home, "config.toml"), "utf8");
-  } catch {
-    return undefined;
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    return { refuse: `cannot read ${file} to keep a copy of ${name}'s settings first (${err instanceof Error ? err.message : String(err)})` };
   }
-  const out: string[] = [];
-  let inServer = false;
-  let custom = false;
-  for (const line of raw.split("\n")) {
-    const l = line.replace(/\r$/, "");
-    const lead = l.search(/\S/);
-    if (lead >= 0 && l[lead] === "[") {
-      let path: string[] | undefined;
-      try {
-        path = scanKeyPath(l, lead + (l[lead + 1] === "[" ? 2 : 1)).path;
-      } catch {
-        path = undefined;
-      }
-      if (path) {
-        inServer = path[0] === "mcp_servers" && path[1] === name;
-        if (inServer) {
-          if (path.length > 2) custom = true;
-          out.push(l);
-        }
-        continue;
-      }
-    }
-    if (!inServer) continue;
-    out.push(l);
-    if (lead < 0 || l[lead] === "#") continue;
-    try {
-      const { path, end } = scanKeyPath(l, lead);
-      if (l[end] === "=" && !(path.length === 1 && (path[0] === "command" || path[0] === "args"))) custom = true;
-    } catch {
-      /* a continuation line of a multi-line value */
-    }
-  }
-  return out.length ? { text: `${out.join("\n").trimEnd()}\n`, custom } : undefined;
-}
-
-/**
- * wicked-installer#117: before `codex mcp remove` (or a remove + add) drops a server entry, keep a copy of it when it
- * holds settings this installer did not write. Returns the kept path, or undefined when there was nothing of the
- * person's to keep (a dry run says what it would do instead).
- */
-function keepCodexEntry(home: string, name: string, dryRun: boolean): { kept?: string; note?: string } {
-  const entry = codexEntryText(home, name);
-  if (!entry?.custom) return {};
+  const table = findConfigServerTable(text, name);
+  if (table === "none") return {};
+  if ("ambiguous" in table) return { refuse: `${name} in ${file} cannot be read with certainty (${table.ambiguous}), so a copy of its settings cannot be kept first` };
+  const mine = (k: string) => k === "command" || (ownsArgs && k === "args");
+  if (!table.entry.subtables && table.entry.keys.every(mine)) return {};
   if (dryRun) return { note: `would keep a copy of ${name}'s settings in wicked-installer/kept-skills/ first` };
-  const kept = keepCopy(home, `${name}.mcp-entry.toml`, `MCP server ${name} from ${join(home, "config.toml")}`, entry.text);
-  return { kept, note: `its settings this installer did not write were copied to ${kept} first` };
+  const kept = keepCopy(home, `${name}.mcp-entry.toml`, `MCP server ${name} from ${file}`, table.entry.text);
+  return { kept, note: `a copy of its settings this installer did not write was kept at ${kept}` };
 }
 
 function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "matches" | "drifted" } | { state: "error"; detail: string } {
@@ -2276,7 +2253,8 @@ function codexMcpEntry(a: McpArgs): McpEntry {
   };
   if (a.sub === "remove") {
     if (st.state === "absent") return entry("skipped", `absent: no codex MCP server named ${a.key}`);
-    const keep = keepCodexEntry(home, a.key, a.dryRun);
+    const keep = keepCodexEntry(home, a.key, a.dryRun, true);
+    if (keep.refuse) return entry("manual", `${keep.refuse}; remove it by hand`);
     const and = keep.note ? `; ${keep.note}` : "";
     if (a.dryRun) return entry("planned", `would run: codex mcp remove ${a.key}${and}`);
     const r = mcpSpawn("codex", ["mcp", "remove", a.key], env);
@@ -2285,7 +2263,8 @@ function codexMcpEntry(a: McpArgs): McpEntry {
   }
   if (st.state === "matches") return entry("converged", "already registered with this command and args");
   // `codex mcp add` rewrites the whole entry: a drifted entry's settings of the person's are copied aside first.
-  const keep = st.state === "drifted" ? keepCodexEntry(home, a.key, a.dryRun) : {};
+  const keep = st.state === "drifted" ? keepCodexEntry(home, a.key, a.dryRun, true) : {};
+  if (keep.refuse) return entry("manual", `${keep.refuse}; update it by hand (${rendered} replaces the entry whole)`);
   const and = keep.note ? `; ${keep.note}` : "";
   if (a.dryRun) return entry("planned", `would be ${st.state === "absent" ? "written" : "updated"}: ${st.state === "drifted" ? `codex mcp remove ${a.key}; ` : ""}${rendered}${and}`);
   mkdirSync(home, { recursive: true });
@@ -2439,11 +2418,14 @@ function runUninstall(options: Options): number {
             const table = findConfigServerTable(existsSync(config) ? readFileSync(config, "utf8") : "", id);
             const configTier = typeof table === "object" && "commandLine" in table;
             if (configTier && t.type === "stdio" && isConfigTier(t) && !isLauncherEntry(t) && basename(t.command ?? "").replace(/\.exe$/i, "") === binary) {
-              const keep = keepCodexEntry(home, id, options.dryRun);
-              if (keep.kept) {
-                report.actions = [...(report.actions ?? []), { kind: "collision-moved", target: `${config}:mcp_servers.${id}`, result: "ok", detail: `an MCP entry with settings this installer did not write; ${keep.note}, then it was removed` }];
+              // A product install writes `command` only (an empty `args` at most): arguments, env and every other
+              // setting are the person's.
+              const keep = keepCodexEntry(home, id, options.dryRun, !(Array.isArray(t.args) && t.args.length > 0));
+              if (keep.refuse) report.notes.push(`manual: ${keep.refuse}; left in place`);
+              else if (keep.kept) {
+                report.actions = [...(report.actions ?? []), { kind: "collision-moved", target: `${config}:mcp_servers.${id}`, result: "ok", detail: `an MCP entry with settings this installer did not write; ${keep.note}` }];
               } else if (keep.note) report.notes.push(keep.note);
-              checkedCall(["mcp", "remove", id]);
+              if (!keep.refuse) checkedCall(["mcp", "remove", id]);
             } else report.notes.push(`manual: codex MCP ${id} does not run ${binary} directly at config tier; left in place`);
           }
         }

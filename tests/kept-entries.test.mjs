@@ -4,7 +4,7 @@
 // install-claude.js in a scratch HOME with the wicked-bus fixture.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -80,5 +80,18 @@ test("Claude install keeps a prior marker's agents/ record aside too (the marker
     assert.equal(keptNames(w).length, 1);
   } finally {
     rmSync(w.home, { recursive: true, force: true });
+  }
+});
+
+test("keepCopy (#117): a name with separators or a leading dot stays one file inside kept-skills, mode 0600", { skip }, async () => {
+  const { keepCopy } = await import("../dist/kept-skills.js");
+  const home = mkdtempSync(join(tmpdir(), "wicked-keep-copy-"));
+  try {
+    const kept = keepCopy(home, "../../outside/x.mcp-entry.toml", "a test entry", "text\n");
+    assert.equal(dirname(kept), join(home, "wicked-installer", "kept-skills"));
+    assert.equal(readFileSync(kept, "utf8"), "text\n");
+    assert.equal(statSync(kept).mode & 0o777, 0o600);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

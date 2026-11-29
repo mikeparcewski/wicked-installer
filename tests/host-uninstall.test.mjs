@@ -347,3 +347,59 @@ test("mcp verb codex (#117): the person's env is not drift; a real drift keeps a
     assert.ok(json(moved).clis[0].detail.includes(kept[0]), json(moved).clis[0].detail);
   } finally { rmSync(w.home, { recursive: true, force: true }); }
 });
+
+// xreview r1 on #119: the person's own arguments count, a multi-line value is copied whole, an entry the scanner cannot
+// place is never dropped, and the action claims only the copy.
+test("uninstall codex (#117): added args are the person's; a multi-line env value is copied whole; the action claims only the copy", () => {
+  for (const body of [
+    'args = ["--db", "/srv/estate.db"]\n',
+    '\n[mcp_servers.wicked-estate.env]\nNOTE = """\n[section]\nline two\n"""\nAFTER = "tail-value"\n',
+  ]) {
+    const w = world();
+    try {
+      const m = marker(w, "codex", [entry("wicked-estate")]);
+      const config = join(m.home, "config.toml");
+      writeFileSync(config, `[mcp_servers.wicked-estate]\ncommand = "/bin/wicked-estate-mcp"\n${body}`);
+      const r = run(w, "codex", ["uninstall", "--all", "--json"]); assert.equal(r.status, 0, r.out);
+      const kept = keptIn(m.home);
+      assert.equal(kept.length, 1, r.out);
+      const text = readFileSync(kept[0], "utf8");
+      for (const line of body.split("\n").filter(Boolean)) assert.ok(text.includes(line), `${JSON.stringify(line)} missing from the copy:\n${text}`);
+      const action = (json(r).reports[0].actions ?? []).find((a) => a.kind === "collision-moved");
+      assert.doesNotMatch(action.detail, /removed/, "the action claims the copy, not the removal");
+    } finally { rmSync(w.home, { recursive: true, force: true }); }
+  }
+});
+
+test("uninstall opencode (#117): an argument added to the product's command is the person's, so a copy is kept", () => {
+  const w = world();
+  try {
+    const m = marker(w, "opencode", [entry("wicked-estate")]);
+    const file = join(m.home, "opencode.json");
+    const server = { type: "local", command: ["/bin/wicked-estate-mcp", "--db", "/srv/estate.db"] };
+    writeFileSync(file, JSON.stringify({ mcp: { "wicked-estate": server } }));
+    const r = run(w, "opencode", ["uninstall", "--all", "--json"]); assert.equal(r.status, 0, r.out);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp["wicked-estate"], undefined);
+    const kept = keptIn(m.home);
+    assert.equal(kept.length, 1, r.out);
+    assert.deepEqual(JSON.parse(readFileSync(kept[0], "utf8")), server);
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});
+
+test("mcp verb codex (#117): an entry the scanner cannot place with certainty is handed back, never removed", () => {
+  const w = world();
+  try {
+    const home = join(w.home, ".codex"); mkdirSync(home, { recursive: true });
+    const config = join(home, "config.toml");
+    const original = '[mcp_servers.acme-notes]\ncommand = "node"\nargs = ["/srv/a.js"]\n\n[mcp_servers]\nacme-notes.startup_timeout_sec = 30\n';
+    writeFileSync(config, original);
+    const log = join(w.home, "calls");
+    const r = run(w, "central", ["mcp", "remove", "acme-notes", "--cli", "codex", "--codex-home", home, "--json"], { CODEX_STUB_LOG: log });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(json(r).clis[0].result, "manual", r.stdout);
+    assert.match(json(r).clis[0].detail, /cannot be read with certainty/);
+    assert.equal(readFileSync(config, "utf8"), original);
+    assert.ok(readFileSync(log, "utf8").trim().split("\n").map(JSON.parse).every((c) => c.argv[1] !== "remove"), "codex mcp remove never ran");
+    assert.deepEqual(keptIn(home), []);
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});

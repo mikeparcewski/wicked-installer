@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 // The one sanctioned shared module (INTERFACE.md §15): dependency-free lifecycle predicate.
 import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage, exeName, releaseBinDir, resolveMcpBinary } from "./release-binary.js";
@@ -801,11 +802,25 @@ function jsoncRewriteNote(label: string, raw: string): string {
 
 // Atomic JSON write: serialize to a sibling temp file, then rename over the target so a
 // crash mid-write can never leave the user's config truncated (INTERFACE.md §8.2 spirit).
+// wicked-installer#117: the temp file is created exclusively under a fresh name (a planted file or link there is never
+// written through) and carries the config's own permission bits, so a 0600 config holding env secrets stays 0600.
 function writeJsonAtomic(file: string, value: unknown): void {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.wicked-tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(tmp, file);
+  let mode = 0o644;
+  try {
+    mode = statSync(file).mode & 0o777;
+  } catch {
+    /* a new config: the default mode */
+  }
+  const tmp = `${file}.wicked-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode });
+  try {
+    chmodSync(tmp, mode);
+    renameSync(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 // Register <opencodeHome>/skills in the config's `skills.paths` so OpenCode actually
@@ -1251,14 +1266,25 @@ function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpAr
     return entry("failed", `cannot re-read ${file} (${err instanceof Error ? err.message : String(err)}); nothing was written`, file);
   }
   const mcp = asObject(cfg.mcp);
-  const server = asObject((shape === "servers" ? asObject(mcp?.servers) : mcp)?.[a.key]);
-  if (!server) return entry("failed", `"${a.key}" is no longer in ${file}; nothing was written, re-run`, file);
+  const map = shape === "servers" ? asObject(mcp?.servers) : mcp;
+  if (map?.[a.key] === undefined) return entry("failed", `"${a.key}" is no longer in ${file}; nothing was written, re-run`, file);
+  const server = asObject(map[a.key]);
+  if (!server) return entry("manual", `"${a.key}" in ${file} is not an object; fix it by hand, then re-run`, file);
+  // A remote server (or any other type) is the person's: turning it into a local one would leave a broken hybrid.
+  if (server.type !== undefined && server.type !== "local") {
+    return entry("manual", `"${a.key}" in ${file} is a ${JSON.stringify(server.type)} server, not a local one; change it by hand if it should run ${JSON.stringify(command)}`, file);
+  }
   server.type = "local";
   server.command = command;
-  writeJsonAtomic(file, cfg);
+  try {
+    writeJsonAtomic(file, cfg);
+  } catch (err) {
+    return entry("failed", `could not write ${file} (${err instanceof Error ? err.message : String(err)}); it was left as it was`, file);
+  }
   const after = opencodeMcpRead(file, a);
   if (after.state !== "ok" || after.found.length !== 1 || !after.found[0]!.same) return entry("failed", `wrote ${file} but it does not hold the requested entry`, file);
-  return entry("updated", `updated the command of "${a.key}" in ${file} in place, every other setting kept; ${jsoncRewriteNote(basename(file), raw)}`, file);
+  const off = after.found[0]!.off ? "; it is disabled there, as you set it, and was left disabled" : "";
+  return entry("updated", `updated the command of "${a.key}" in ${file} in place, every other setting kept${off}; ${jsoncRewriteNote(basename(file), raw)}`, file);
 }
 
 function opencodeMcpEntry(a: McpArgs): McpEntry {
@@ -1295,7 +1321,7 @@ function opencodeMcpEntry(a: McpArgs): McpEntry {
   const cur = st.found[0];
   // A match counts where this opencode reads it: 2.x reads both shapes, 1.x only its own.
   if (cur?.same && (v2 || flavor === undefined || cur.shape === "flat")) {
-    return entry("converged", cur.off ? `already registered with this command and args; it is disabled in ${readFrom}, as you set it, and was left disabled` : "already registered with this command and args");
+    return entry("converged", cur.off ? `already registered with this command and args; it is disabled in ${readFrom}, as you set it, and was left disabled` : "already registered with this command and args", readFrom);
   }
   // An entry in the shape this opencode does not write is updated by hand: an add would leave a second copy.
   if (cur && flavor !== undefined && cur.shape !== writes) {
@@ -1465,14 +1491,15 @@ function runUninstall(options: Options): number {
             if (Array.isArray(command) && typeof command[0] === "string" && basename(command[0]).replace(/\.exe$/i, "") === binary) {
               // wicked-installer#117: keys beyond what the installer writes (type, command, enabled: true) are the
               // person's: a copy of the entry is kept before it is removed.
+              // The installer writes the bare binary as the whole command: an argument added to it is the person's too.
               const server = asObject(map[id])!;
-              const custom = Object.entries(server).some(([k, v]) => !(k === "type" || k === "command" || (k === "enabled" && v === true)));
+              const custom = command.length !== 1 || Object.entries(server).some(([k, v]) => !(k === "type" || k === "command" || (k === "enabled" && v === true)));
               const at = `${configFile}:mcp.${found.shape === "servers" ? "servers." : ""}${id}`;
               if (options.dryRun) report.notes.push(`would remove ${id} from ${configFile}${custom ? `; would keep a copy of its settings in wicked-installer/kept-skills/ first` : ""}`);
               else {
                 if (custom) {
                   const kept = keepCopy(home, `${id}.mcp-entry.json`, `MCP server ${id} from ${configFile}`, `${JSON.stringify(server, null, 2)}\n`);
-                  report.actions = [...(report.actions ?? []), { kind: "collision-moved", target: at, result: "ok", detail: `an MCP entry with settings this installer did not write; they were copied to ${kept} first, then it was removed` }];
+                  report.actions = [...(report.actions ?? []), { kind: "collision-moved", target: at, result: "ok", detail: `an MCP entry with settings this installer did not write; a copy of it was kept at ${kept}` }];
                 }
                 delete map[id]; changed = true; report.removed.push(at);
               }

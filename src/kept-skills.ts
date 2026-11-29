@@ -71,8 +71,10 @@ export function keepAside(home: string, dest: string, now: Date = new Date()): s
 export function keepCopy(home: string, name: string, what: string, text: string, now: Date = new Date()): string {
   const dir = keptSkillsDir(home);
   const stamp = now.toISOString().replace(/[:.]/g, "-");
+  // One path segment inside kept-skills, whatever the entry's key holds (a separator, a leading dot, a Windows ':').
+  const safe = name.replace(/[/\\:\0]/g, "_").replace(/^\./, "_");
   for (let n = 0; ; n++) {
-    const kept = join(dir, n === 0 ? `${name}-${stamp}` : `${name}-${stamp}-${n}`);
+    const kept = join(dir, n === 0 ? `${safe}-${stamp}` : `${safe}-${stamp}-${n}`);
     try {
       writeFileSync(kept, text, { flag: "wx", mode: 0o600 });
     } catch (err) {
