@@ -135,11 +135,11 @@ function plantBareCopy(cfg) {
 // 1. The script itself
 // ---------------------------------------------------------------------------
 
-test("install-claude.js imports nothing from src/ but the dependency-free ./types.js and ./release-binary.js (INTERFACE.md §15 self-contained)", () => {
+test("install-claude.js imports nothing from src/ but the dependency-free ./types.js, ./release-binary.js and ./kept-skills.js (INTERFACE.md §15 self-contained)", () => {
   const src = readFileSync(join(ROOT, "src", "install-claude.ts"), "utf8");
   const imports = [...src.matchAll(/^import[^;]*?from\s+"([^"]+)";/gm)].map((m) => m[1]);
   assert.ok(imports.length > 0);
-  for (const spec of imports) assert.match(spec, /^(node:|\.\/types\.js$|\.\/release-binary\.js$)/, `install-claude.ts must import only node: builtins, ./types.js and ./release-binary.js, found ${spec}`);
+  for (const spec of imports) assert.match(spec, /^(node:|\.\/types\.js$|\.\/release-binary\.js$|\.\/kept-skills\.js$)/, `install-claude.ts must import only node: builtins, ./types.js, ./release-binary.js and ./kept-skills.js, found ${spec}`);
   // ./types.js is a sanctioned exception because it imports nothing itself.
   const types = readFileSync(join(ROOT, "src", "types.ts"), "utf8");
   assert.doesNotMatch(types, /^import\s/m, "src/types.ts must stay import-free");

@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage } from "./release-binary.js";
+import { KeptSkills } from "./kept-skills.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -89,6 +90,8 @@ interface InstallReport {
   pending?: string[];
   assets: AssetCounts;
   notes: string[];
+  /** wicked-installer#100: a same-named skill dir moved to kept-skills (`collision-moved`), on every outcome. */
+  actions?: unknown[];
 }
 
 interface PackageSource {
@@ -600,8 +603,10 @@ function copySkills(product: Product, root: string, options: Options): number {
     const originalName = readSkillName(skillRoot);
     const nextName = antigravitySkillName(product.id, originalName ?? "", rel);
     const dest = join(options.geminiHome, "config", "skills", sanitizePathPart(nextName));
+    keptSkills.keepUnlessOwn(product.id, options.geminiHome, dest, previousMarkerEntries(join(options.geminiHome, "wicked-installer", "antigravity-install.json")).find((e) => e.id === product.id), options.dryRun);
     copyTree(skillRoot, dest, options);
     rewriteCopiedSkillName(dest, originalName, nextName, options);
+    keptSkills.wrote(product.id, dest, options.dryRun);
     recordCopiedSkill(product.id, sanitizePathPart(nextName));
     count += 1;
   }
@@ -614,6 +619,9 @@ function copyAntigravityAssets(product: Product, root: string, options: Options)
     skills: copySkills(product, root, options),
   };
 }
+
+/** wicked-installer#100: an unrecorded same-named skill dir is moved to kept-skills, never overwritten. */
+const keptSkills = new KeptSkills();
 
 /** Skill dir names copied per product in this run — recorded in the marker so `status` can check each one. */
 const copiedSkills = new Map<string, string[]>();
@@ -659,7 +667,7 @@ function writeInstallMarker(options: Options, reports: InstallReport[]): void {
       skipped: report.skipped,
       assets: report.assets,
       notes: report.notes,
-      ...(skills && skills.length > 0 ? { skills } : {}),
+      ...(skills && skills.length > 0 ? { skills, skillDigests: keptSkills.digestsFor(report.productId, skills) } : {}),
     });
   }
   const body = {
@@ -982,7 +990,7 @@ async function main(): Promise<void> {
 
   const reports: InstallReport[] = [];
   for (const product of products) {
-    reports.push(await installOne(product, options));
+    reports.push(keptSkills.attach(await installOne(product, options)));
   }
   writeInstallMarker(options, reports);
 

@@ -71,7 +71,7 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["copy-skill", "write-json-key", "merge-hook", "acquire", "migrate-removed", "collision-skipped", "restore-prior", "remove"]
+                  "enum": ["copy-skill", "write-json-key", "merge-hook", "acquire", "migrate-removed", "collision-skipped", "collision-moved", "restore-prior", "remove"]
                 },
                 "target": { "type": "string" },
                 "result": { "type": "string", "enum": ["ok", "planned", "skipped", "failed"] },

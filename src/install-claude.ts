@@ -25,6 +25,7 @@ import { isInstallable, retiredRefusal } from "./types.js";
 import { acquireFromRelease, cargoMissingMessage, mcpCommandFor, purgeReleaseBinaries } from "./release-binary.js";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { dirDigest as skillDirDigest } from "./kept-skills.js";
 
 // ---------------------------------------------------------------------------
 // This is the reference implementation of the wicked-installer per-CLI install
@@ -1396,22 +1397,8 @@ function linksLeavingDir(dir: string): number {
  */
 export function dirDigest(root: string, abs: string): string {
   chainUnder(root, abs);
-  const hash = createHash("sha256");
-  const walk = (at: string, rel: string): void => {
-    const entries = readdirSync(at, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      const full = join(at, entry.name);
-      const r = rel === "" ? entry.name : `${rel}/${entry.name}`;
-      if (entry.isSymbolicLink()) hash.update(`l\0${r}\0${readlinkSync(full)}\0`);
-      else if (entry.isDirectory()) {
-        hash.update(`d\0${r}\0`);
-        walk(full, r);
-      } else if (entry.isFile()) hash.update(`f\0${r}\0${createHash("sha256").update(readFileSync(full)).digest("hex")}\0`);
-      else hash.update(`o\0${r}\0`);
-    }
-  };
-  walk(abs, "");
-  return hash.digest("hex");
+  // wicked-installer#100: one digest for every host script (./kept-skills.js); the bytes it hashes are unchanged.
+  return skillDirDigest(abs);
 }
 
 function prevRecord(prev: MarkerProduct | undefined, markerPathRel: string): MarkerFileRecord | undefined {
