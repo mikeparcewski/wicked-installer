@@ -5,6 +5,16 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-11-29
+
+Release on the train-21 cut c1bd586, carrying 4 PRs since 0.11.6: #112 (#100), #114 (#113), #116 (#115) and #119
+(#117, #118). Pairs with wicked-crew 0.23.0 (wicked-core-ts 0.18.0, wicked-studio 0.20.0).
+
+### Changed
+
+- **docs/INSTALL.md is for wicked-installer 0.11.7 and wicked-crew 0.23.0.** Its "last checked end to end" line is
+  unchanged until a train's cert runs the guide.
+
 ### Fixed
 - **MCP entries you customized are kept (#117).** OpenCode re-install replaced an entry whole through `opencode mcp add`,
   dropping an `environment`, a timeout or other keys, and re-enabled a server you had disabled; it now changes only the
