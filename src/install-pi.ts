@@ -679,9 +679,10 @@ function copySkills(product: Product, root: string, options: Options): number {
     const originalName = readSkillName(skillRoot);
     const nextName = piSkillName(product.id, originalName ?? "", rel);
     const dest = join(options.piHome, "skills", sanitizePathPart(nextName));
-    keptSkills.keepUnrecorded(product.id, options.piHome, dest, previousMarkerEntries(join(options.piHome, "wicked-installer", "pi-install.json")).find((e) => e.id === product.id)?.skills, options.dryRun);
+    keptSkills.keepUnlessOwn(product.id, options.piHome, dest, previousMarkerEntries(join(options.piHome, "wicked-installer", "pi-install.json")).find((e) => e.id === product.id), options.dryRun);
     copyTree(skillRoot, dest, options);
     rewriteCopiedSkillName(dest, originalName, nextName, options);
+    keptSkills.wrote(product.id, dest, options.dryRun);
     recordCopiedSkill(product.id, sanitizePathPart(nextName));
     count += 1;
   }
@@ -794,7 +795,7 @@ function writeInstallMarker(options: Options, reports: InstallReport[]): void {
       skipped: report.skipped,
       assets: report.assets,
       notes: report.notes,
-      ...(skills && skills.length > 0 ? { skills } : {}),
+      ...(skills && skills.length > 0 ? { skills, skillDigests: keptSkills.digestsFor(report.productId, skills) } : {}),
     });
   }
   const body = {

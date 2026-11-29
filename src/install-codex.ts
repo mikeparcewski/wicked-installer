@@ -1315,10 +1315,10 @@ function collectSkillRoots(root: string): string[] {
 const keptSkills = new KeptSkills();
 
 /**
- * Copy every skill root into <codexHome>/skills; returns the destination directory names. `recorded` is this product's
- * prior marker `skills` (absent when the marker is unreadable: then nothing there is proven the installer's).
+ * Copy every skill root into <codexHome>/skills; returns the destination directory names. `prior` is this product's
+ * marker entry (absent when the marker is unreadable: then nothing there is proven the installer's).
  */
-function copySkills(product: Product, root: string, options: Options, recorded: unknown): string[] {
+function copySkills(product: Product, root: string, options: Options, prior: MarkerProduct | undefined): string[] {
   const roots = collectSkillRoots(root);
   const names: string[] = [];
 
@@ -1329,9 +1329,10 @@ function copySkills(product: Product, root: string, options: Options, recorded: 
     const nextName = codexSkillName(product.id, originalName ?? "", rel);
     const dirName = sanitizePathPart(nextName);
     const dest = join(options.codexHome, "skills", dirName);
-    keptSkills.keepUnrecorded(product.id, options.codexHome, dest, recorded, options.dryRun);
+    keptSkills.keepUnlessOwn(product.id, options.codexHome, dest, prior, options.dryRun);
     copyTree(skillRoot, dest, options);
     rewriteCopiedSkillName(dest, originalName, nextName, options);
+    keptSkills.wrote(product.id, dest, options.dryRun);
     names.push(dirName);
   }
 
@@ -1386,7 +1387,11 @@ function writeInstallMarker(options: Options, reports: InstallReport[], previous
     };
     // With an unreadable previous marker, ownership is unknown: record no `skills` list (it would
     // read as "owns nothing" next time).
-    if (report.skills && !markerUnreadable) entry.skills = report.skills;
+    if (report.skills && !markerUnreadable) {
+      entry.skills = report.skills;
+      // wicked-installer#100: the digest each dir had when written; a later run replaces only a dir that still has it.
+      entry.skillDigests = keptSkills.digestsFor(report.productId, report.skills, prior);
+    }
     if (report.codexPlugin) entry.codexPlugin = report.codexPlugin;
     entries.push(entry);
   }
@@ -1915,7 +1920,7 @@ async function installOne(product: Product, options: Options, prior: MarkerProdu
     source = stageProduct(product, options);
     let copied: string[] = [];
     if (source) {
-      copied = copySkills(product, source.root, options, prior?.skills);
+      copied = copySkills(product, source.root, options, prior);
       assets = { skills: copied.length };
       notes.push(`assets source: ${source.source}`);
       // Loose skills an earlier run copied that this release no longer ships.
