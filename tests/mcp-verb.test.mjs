@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -424,10 +424,12 @@ test("opencode 2.x edges: a failed probe writes nothing, both shapes are manual,
     assert.equal(flat.result, "manual");
     assert.match(flat.detail, /is under "mcp" in .*this opencode writes "mcp" → "servers": update that entry by hand/);
     assert.equal(adds(sb).length, 0, "no second copy under mcp.servers");
-    // A disabled 2.x entry is drift, and is repaired through the CLI.
+    // wicked-installer#117: a 2.x entry the person disabled is theirs to enable: converged, left disabled, and said.
     put({ mcp: { servers: { [KEY]: { ...local(["node", SERVER]), disabled: true } } } });
-    assert.equal(upsert().result, "updated");
-    assert.equal(adds(sb).length, 1);
+    const disabled = upsert();
+    assert.equal(disabled.result, "converged");
+    assert.match(disabled.detail, /disabled .*left disabled/);
+    assert.equal(adds(sb).length, 0);
 
     // "servers" is 2.x's map, not an entry named servers: removing that key finds nothing.
     put({ mcp: { servers: { other: local(["node", "/o.js"]) } } });
@@ -441,7 +443,7 @@ test("opencode 2.x edges: a failed probe writes nothing, both shapes are manual,
     assert.equal(occupied.result, "manual");
     assert.match(occupied.detail, /a 1\.x server entry named "servers"/);
     assert.equal(readFileSync(cfgFile, "utf8"), before);
-    assert.equal(adds(sb).length, 1, "no add spawned");
+    assert.equal(adds(sb).length, 0, "no add spawned");
 
     // Help printed to stderr (exit 0) still reads as 2.x: mcpSpawn hands both streams to the probe.
     put({});
@@ -501,5 +503,68 @@ test("--help names the no-env rule", () => {
     const r = sb.run("--help");
     assert.equal(r.status, 0);
     assert.match(r.stdout, /No --env/);
+  } finally { sb.cleanup(); }
+});
+
+test("opencode (#117): the person's keys on an entry are kept: same command converges with no write, a new command changes only the command", { skip: !POSIX && "stub CLIs are POSIX scripts" }, () => {
+  const sb = sandbox();
+  try {
+    const ocHome = join(sb.tmp, "cfg", "opencode");
+    mkdirSync(ocHome, { recursive: true });
+    const file = join(ocHome, "opencode.jsonc");
+    const mine = { environment: { ACME_TOKEN: "kept-test-value" }, timeout: 9000 }; // ggignore: a made-up test value
+    const original = JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [KEY]: { type: "local", command: ["node", SERVER], ...mine } } }, null, 2);
+    writeFileSync(file, original);
+    const up = (...args) => sb.run("upsert", KEY, "--command", "node", ...args, "--cli", "opencode", "--opencode-home", ocHome, "--json");
+
+    const same = up("--arg", SERVER);
+    assert.equal(same.status, 0, same.stdout + same.stderr);
+    assert.equal(one(same).result, "converged", same.stdout);
+    assert.equal(readFileSync(file, "utf8"), original, "a converged entry is not rewritten");
+    assert.equal(adds(sb).length, 0);
+
+    const moved = up("--arg", "/tmp/acme/dist/server2.js");
+    assert.equal(moved.status, 0, moved.stdout + moved.stderr);
+    assert.equal(one(moved).result, "updated", moved.stdout);
+    const after = JSON.parse(readFileSync(file, "utf8")).mcp[KEY];
+    assert.deepEqual(after.command, ["node", "/tmp/acme/dist/server2.js"]);
+    assert.deepEqual(after.environment, mine.environment, "the person's environment is kept");
+    assert.equal(after.timeout, 9000, "the person's timeout is kept");
+    assert.equal(adds(sb).length, 0, "an existing entry is not handed to `opencode mcp add`, which replaces it whole");
+
+    // A server the person disabled stays disabled, and the report says so.
+    const cfg = JSON.parse(readFileSync(file, "utf8")); cfg.mcp[KEY].enabled = false; writeFileSync(file, JSON.stringify(cfg));
+    const off = up("--arg", "/tmp/acme/dist/server2.js");
+    assert.equal(one(off).result, "converged", off.stdout);
+    assert.match(one(off).detail, /disabled/);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp[KEY].enabled, false);
+  } finally { sb.cleanup(); }
+});
+
+test("opencode (#117, xreview r1): the in-place update keeps the config's 0600 mode, says a disabled entry stays disabled, and hands back a remote entry", { skip: !POSIX && "stub CLIs are POSIX scripts" }, () => {
+  const sb = sandbox();
+  try {
+    const ocHome = join(sb.tmp, "cfg", "opencode");
+    mkdirSync(ocHome, { recursive: true });
+    const file = join(ocHome, "opencode.jsonc");
+    writeFileSync(file, JSON.stringify({ mcp: { [KEY]: { type: "local", command: ["node", "/old.js"], enabled: false, environment: { ACME_TOKEN: "kept-test-value" } } } })); // ggignore: a made-up test value
+    chmodSync(file, 0o600);
+    const up = () => one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--json"));
+    const moved = up();
+    assert.equal(moved.result, "updated", moved.detail);
+    assert.match(moved.detail, /disabled .*left disabled/);
+    assert.equal(statSync(file).mode & 0o777, 0o600, "a 0600 config holding env secrets stays 0600");
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcp[KEY].enabled, false);
+    assert.deepEqual(readdirSync(ocHome).filter((n) => n.includes("wicked-tmp")), [], "no temp file left behind");
+
+    const remote = JSON.stringify({ mcp: { [KEY]: { type: "remote", url: "https://example.invalid/mcp" } } });
+    writeFileSync(file, remote);
+    const dry = one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--dry-run", "--json"));
+    assert.equal(dry.result, "manual", "a dry run previews the same refusal (xreview r2)");
+    const r = up();
+    assert.equal(r.result, "manual", r.detail);
+    assert.match(r.detail, /"remote" server, not a local one/);
+    assert.equal(readFileSync(file, "utf8"), remote);
+    assert.equal(adds(sb).length, 0);
   } finally { sb.cleanup(); }
 });

@@ -190,6 +190,9 @@ changed skills in place. Old markers without skill names use the product prefix 
 signature check. OpenCode and Pi hook adapters are removed when recorded and unchanged since the
 install; an edited one is moved to `wicked-installer/kept-skills/` and reported. OpenCode MCP entries
 are removed only when they run the product binary directly; other commands need manual removal.
+An OpenCode or Codex MCP entry with settings the installer did not write (an environment, a timeout) is copied to
+`wicked-installer/kept-skills/` before it is removed, and the report names the copy. A re-install changes only an
+OpenCode entry's command and keeps the rest.
 Removing an OpenCode MCP entry rewrites its config as JSON and drops JSONC comments, as the
 install-time `skills.paths` write does; the install and removal reports both state when this happens.
 Codex removes recorded plugins and removes a marketplace only when the installer added it and
@@ -288,11 +291,12 @@ this installer did not write, and `--<cli>-home <dir>` points at a non-default h
 | CLI | How |
 |---|---|
 | Claude Code | `mcpServers.<key>` in `.claude.json` (backup, atomic write, recorded as `mcp-server:<key>` so `status`/`uninstall` see it) |
-| Codex | `codex mcp add` / `codex mcp remove` |
-| OpenCode | `opencode mcp add`; remove is a manual step (opencode has no `mcp remove`) |
+| Codex | `codex mcp add` / `codex mcp remove`; an entry's own settings (env, timeouts) are copied to `wicked-installer/kept-skills/` before codex drops them |
+| OpenCode | `opencode mcp add` for a new entry; an existing entry gets its command updated in place, other settings kept; remove is a manual step (opencode has no `mcp remove`) |
 | Pi, Antigravity | `unsupported` — no stated MCP target |
 
-There is no `--env`: the entry carries no environment, and the CLI launches the server with
+There is no `--env`: an entry this creates carries no environment (an existing entry's own settings are
+kept, as above), and the CLI launches the server with
 your shell environment — export the secret the server's documentation names there. `--json`
 prints one envelope `{verb, key, command, args, dryRun, clis: [{cli, result, target, detail}]}`;
 exit 0 unless a CLI failed, 2 for bad arguments. Contract: INTERFACE.md §12.5.

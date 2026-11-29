@@ -6,7 +6,14 @@ All notable changes to wicked-installer are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
-
+- **MCP entries you customized are kept (#117).** OpenCode re-install replaced an entry whole through `opencode mcp add`,
+  dropping an `environment`, a timeout or other keys, and re-enabled a server you had disabled; it now changes only the
+  command, in place, and leaves a disabled server disabled. The `mcp` verb no longer treats a Codex entry's env as
+  drift. When OpenCode or Codex uninstall (or a Codex drift repair) drops an entry that has settings the installer did
+  not write, a copy is kept first in `<home>/wicked-installer/kept-skills/` (mode 0600) and the report names it.
+- **Claude keeps prior-era agents and commands aside instead of deleting them (#118).** Install purged
+  product-prefixed `agents/` files and `commands/` dirs by name, including a file of your own under that prefix, with
+  no copy. Each is now moved to `<config>/wicked-installer/kept-skills/` and reported as `collision-moved`.
 - **Pi and OpenCode keep a hook adapter you edited (#115).** Pi's `extensions/<id>.ts` and `extensions/<id>-hooks/`, and
   OpenCode's `plugins/<id>.ts` and `plugins/<id>-hooks/`, were written over on every install and removed by name on
   uninstall, so an edit was lost with no backup. The markers now record each adapter's digest (`assetDigests`), and

@@ -1346,7 +1346,8 @@ function keepAside(home: string, dest: string, now: Date = new Date()): string {
   const made = lstatChainNoFollow(home, rel);
   if (!made.exists || made.kind !== "dir") throw new UnsafePathError(join(home, rel), "not a directory");
   const source = chainUnder(home, dest);
-  if (!source.exists || source.kind !== "dir") throw new UnsafePathError(dest, "not a directory");
+  // A skill dir, or (installer#118) a prior-era agents/ or commands/ file.
+  if (!source.exists || (source.kind !== "dir" && source.kind !== "file")) throw new UnsafePathError(dest, "not a directory or file");
   // No ':' or '.' in the name: Windows refuses ':' in a path segment.
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   let name = `${basename(dest)}-${stamp}`;
@@ -1882,14 +1883,23 @@ function purgeStaleArtifacts(
     }
     if (!state.exists) return;
     done.add(key);
+    // installer#118: these were never recorded with a fingerprint, so nothing proves one is still the installer's copy
+    // (a person may have edited it, or written their own under the product's name). It leaves Claude's discovery dirs
+    // either way, by one move to kept-skills, never by a delete.
     if (options.dryRun) {
-      log(options, `  dry-run: purge ${abs}`);
-      actions.push({ kind: "migrate-removed", target: markerPath, result: "planned", detail });
-    } else {
-      rmSync(abs, { recursive: true, force: true });
-      actions.push({ kind: "migrate-removed", target: markerPath, result: "ok", detail });
+      log(options, `  dry-run: move ${abs} to wicked-installer/kept-skills/`);
+      actions.push({ kind: "migrate-removed", target: markerPath, result: "planned", detail: `${detail}; would move it to wicked-installer/kept-skills/ (not deleted: nothing proves it unchanged)` });
+      return;
     }
-    mp.notes.push(`purged stale ${detail}: ${markerPath}`);
+    try {
+      const leaving = state.kind === "dir" ? linksLeavingDir(abs) : 0;
+      const kept = keepAside(target.dir, abs);
+      actions.push(keptAction(markerPath, kept, leaving, `a prior-era ${detail} this installer no longer installs, recorded with no fingerprint (it may hold your edits)`));
+      mp.notes.push(`moved stale ${detail} to kept-skills: ${markerPath}`);
+    } catch (err) {
+      if (!(err instanceof UnsafePathError)) throw err;
+      actions.push({ kind: "migrate-removed", target: markerPath, result: "skipped", detail: `left in place: ${err.reason}` });
+    }
   };
 
   const isLegacyArtifact = (rel: string): boolean => rel.startsWith("agents/") || rel.startsWith("commands/");
