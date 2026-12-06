@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "wicked-garden": {
+      "source": {
+        "source": "url",
+        "url": "https://raw.githubusercontent.com/mikeparcewski/wicked-garden/main/.claude-plugin/release-marketplace.json"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "wicked-garden@wicked-garden": true
+  }
+}

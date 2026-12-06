@@ -330,8 +330,15 @@ claude plugin install wicked-garden@wicked-garden   # or `update` when a healthy
 then re-derives from disk that the marketplace entry, the install record (with a real
 version) and the payload under `<target>/plugins/cache/wicked-garden/wicked-garden/<version>/`
 (with a matching `plugin.json` version) all exist. If the run added the marketplace and the
-install then fails, the add is rolled back (`claude plugin marketplace remove wicked-garden`);
-with several config dirs each is registered in order and reported — a failure in a later dir
+install then fails, the add is rolled back (`claude plugin marketplace remove wicked-garden`)
+unless rollback would touch unreadable state or remove an intact prior plugin or a currently healthy registration.
+Native marketplace removal also deletes its plugin records and enabled settings, so a repaired marketplace
+is kept when needed to preserve the pre-existing plugin; the failed update still exits with an error.
+After a failed update the installer does not uninstall a previously healthy plugin, and still exits with an error. The
+error reports the current registration from disk; it does not claim an update succeeded or
+that a payload damaged by the native CLI is healthy. Fresh/repair attempts with no healthy prior record
+clean up a readable partial record; failures before attempting install/update do not uninstall existing state.
+With several config dirs each is registered in order and reported — a failure in a later dir
 leaves earlier dirs registered. A marketplace already registered from another source (say,
 a local checkout) is kept as-is. `--source-root <dir>` registers `<dir>/wicked-garden` as the
 marketplace instead of GitHub. `--dry-run` prints the same probes (`probe:` lines) and exactly

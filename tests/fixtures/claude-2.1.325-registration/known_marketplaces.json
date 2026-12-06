@@ -1,0 +1,10 @@
+{
+  "wicked-garden": {
+    "source": {
+      "source": "url",
+      "url": "https://raw.githubusercontent.com/mikeparcewski/wicked-garden/main/.claude-plugin/release-marketplace.json"
+    },
+    "installLocation": "__CONFIG_DIR__/plugins/marketplaces/wicked-garden",
+    "lastUpdated": "2026-12-06T19:22:37.032Z"
+  }
+}

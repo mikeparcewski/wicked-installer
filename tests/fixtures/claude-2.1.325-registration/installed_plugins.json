@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "plugins": {
+    "wicked-garden@wicked-garden": [
+      {
+        "scope": "user",
+        "installPath": "__CONFIG_DIR__/plugins/cache/wicked-garden/wicked-garden/12.72.0",
+        "version": "12.72.0",
+        "installedAt": "2026-12-06T19:22:42.510Z",
+        "lastUpdated": "2026-12-06T19:22:42.510Z",
+        "gitCommitSha": "818d8eeef116bb46ebc752268c7bec1192d57adb"
+      }
+    ]
+  }
+}

@@ -226,6 +226,8 @@ export interface SpawnResult {
   status: number | null;
   stdout: string;
   stderr: string;
+  /** False when launch/preparation failed; a child terminated by a signal still started. */
+  started?: boolean;
 }
 
 export type ClaudeSpawner = (bin: string, args: string[], configDir: string, mode: "capture" | "inherit") => SpawnResult;
@@ -286,7 +288,7 @@ export const spawnClaude: ClaudeSpawner = (bin, args, configDir, mode) => {
   try {
     prepared = prepareClaudeSpawn(bin, args);
   } catch (err) {
-    return { status: null, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+    return { status: null, stdout: "", stderr: err instanceof Error ? err.message : String(err), started: false };
   }
   const res = spawnSync(prepared.cmd, prepared.argv, {
     env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
@@ -294,8 +296,8 @@ export const spawnClaude: ClaudeSpawner = (bin, args, configDir, mode) => {
     shell: prepared.shell,
     stdio: mode === "capture" ? ["ignore", "pipe", "pipe"] : "inherit",
   });
-  if (res.error) return { status: null, stdout: "", stderr: res.error.message };
-  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+  if (res.error) return { status: null, stdout: "", stderr: res.error.message, started: res.pid > 0 };
+  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", started: res.pid > 0 };
 };
 
 // ---------------------------------------------------------------------------
@@ -916,7 +918,11 @@ export function planClaudePlugin(spec: ClaudePluginSpec, opts: PlanOptions): Pla
     for (const p of plan.probes) lines.push(`probe:   ${p}`);
     for (const c of plan.commands) lines.push(`  ${c.render}    (${c.because})`);
     if (plan.commands.some((c) => c.args[1] === "marketplace" && c.args[2] === "add")) {
-      lines.push(`  if the install then fails: ${renderClaudeCommand(dir, ["plugin", "marketplace", "remove", spec.marketplaceName])}    (rolls back this run's marketplace add)`);
+      if (plan.registration.installed.some((e) => !!e.version && e.payload.ok)) {
+        lines.push("  if the update or repair fails: keep this run's marketplace add to preserve the pre-existing plugin");
+      } else {
+        lines.push(`  if the install then fails: ${renderClaudeCommand(dir, ["plugin", "marketplace", "remove", spec.marketplaceName])}    (rolls back this run's marketplace add) unless registration is healthy or unreadable at cleanup`);
+      }
     }
     lines.push(`  → payload ${cacheRoot(dir, spec)}/<version>`);
     if (plan.registration.bareCopy) lines.push(`  note: bare copy at ${plan.registration.bareCopy.path} is loaded by nothing (copy only, unregistered)`);
@@ -936,8 +942,10 @@ export type RegisterResult =
  * The live run: probe, then per config dir — in order, each reported — execute exactly the
  * planned commands with CLAUDE_CONFIG_DIR pinned and re-derive the registration from disk
  * (Claude Code exiting 0 is a claim; a `registered` verdict is the evidence). If THIS run
- * added the marketplace and the install/update then fails, the add is rolled back with
- * `claude plugin marketplace remove`, so a failed run leaves no half-registration behind.
+ * added the marketplace and the install then fails, the add is rolled back only when
+ * that cannot remove an intact prior plugin or a currently healthy registration.
+ * Native `marketplace remove` cascades to plugin records/settings too, so a repaired
+ * marketplace is kept when needed to protect the pre-existing plugin.
  * Every dir is attempted; the run fails if any dir failed (dirs registered before a later
  * failure stay registered — reported, not undone).
  */
@@ -956,13 +964,24 @@ export function registerClaudePlugin(spec: ClaudePluginSpec, opts: RegisterOptio
   for (const dir of dirs) {
     const executed: string[] = [];
     let addedMarketplace = false;
+    let hadHealthyRecord = false;
+    let attemptedPluginMutation = false;
+    let failedVerdict: RegistrationVerdict | undefined;
     opts.log(`  ${dir}`);
     try {
       const plan = planForDir(dir, spec, opts.source);
+      // An incomplete scope must not authorize a blanket uninstall of a healthy sibling scope.
+      hadHealthyRecord = plan.registration.installed.some((e) => !!e.version && e.payload.ok);
+      for (const c of plan.commands) prepareClaudeSpawn(probe.bin, c.args, opts.platform);
       for (const p of plan.probes) opts.log(`    probe: ${p}`);
       for (const c of plan.commands) {
         opts.log(`    ${c.render}    (${c.because})`);
         const res = spawner(probe.bin, c.args, dir, "inherit");
+        if (c.args[1] === "install" || c.args[1] === "update") {
+          // Older injected spawners with an exit code necessarily started; a null status alone
+          // cannot prove that. The real spawn layer reports launch versus signal failures explicitly.
+          attemptedPluginMutation ||= res.started ?? res.status !== null;
+        }
         if (res.status !== 0) {
           const detail = res.stderr.trim() || res.stdout.trim();
           throw new Error(`${c.render} failed (exit ${res.status ?? "?"})${detail ? `: ${detail}` : ""}`);
@@ -975,7 +994,8 @@ export function registerClaudePlugin(spec: ClaudePluginSpec, opts: RegisterOptio
       const reg = readRegistration(dir, spec);
       const verdict = registrationVerdict(reg);
       if (verdict.state !== "registered") {
-        throw new Error(`${spec.pluginId}: claude reported success but the registration in ${dir} is ${describeVerdict(verdict)} — Claude Code would not load it`);
+        failedVerdict = verdict;
+        throw new Error(`${spec.pluginId}: claude reported success but the registration in ${dir} failed verification — Claude Code would not load it`);
       }
       const { version, installPath } = reg.installed[0];
       versions[dir] = version;
@@ -983,29 +1003,55 @@ export function registerClaudePlugin(spec: ClaudePluginSpec, opts: RegisterOptio
     } catch (err) {
       let message = err instanceof Error ? err.message : String(err);
       const cleanupRan: string[] = [];
-      // Best-effort: uninstall any partial install record this run left behind, regardless of
-      // whether we added the marketplace — a failed update or a failed post-install verdict check
-      // can leave a record whose payload is missing or mismatched.
-      const uninstallArgs = ["plugin", "uninstall", spec.pluginId];
-      const uninstallRender = renderClaudeCommand(dir, uninstallArgs);
-      opts.log(`    cleaning up partial install: ${uninstallRender}`);
-      const unRes = spawner(probe.bin, uninstallArgs, dir, "capture");
-      cleanupRan.push(uninstallRender);
-      if (unRes.status === 0) {
-        message += ` — uninstalled partial record: ${uninstallRender}`;
-      }
-      if (addedMarketplace) {
-        const rollback = ["plugin", "marketplace", "remove", spec.marketplaceName];
-        const rendered = renderClaudeCommand(dir, rollback);
-        opts.log(`    rolling back this run's marketplace add: ${rendered}`);
-        const res = spawner(probe.bin, rollback, dir, "capture");
-        if (res.status === 0) {
-          message += ` — rolled back this run's marketplace add: ${rendered}`;
-        } else {
-          const detail = res.stderr.trim() || res.stdout.trim();
-          message += ` — rollback FAILED (exit ${res.status ?? "?"}${detail ? `: ${detail}` : ""}): ${rendered}`;
+      const current = failedVerdict ?? registrationVerdict(readRegistration(dir, spec));
+      let keptReason: string | undefined;
+      if (hadHealthyRecord) {
+        // A native command may itself delete/damage state; claim only that we did not uninstall it.
+        keptReason = "did not uninstall pre-existing plugin";
+      } else if (current.state === "registered") {
+        keptReason = "did not uninstall currently registered plugin";
+      } else if (current.state === "unreadable") {
+        keptReason = "skipped cleanup of unreadable state";
+      } else if (attemptedPluginMutation) {
+        // Best-effort cleanup of a failed fresh/repair install. A preflight or marketplace-add
+        // failure has not attempted a plugin mutation and must not uninstall existing state.
+        const uninstallArgs = ["plugin", "uninstall", spec.pluginId];
+        const uninstallRender = renderClaudeCommand(dir, uninstallArgs);
+        opts.log(`    cleaning up partial install: ${uninstallRender}`);
+        const unRes = spawner(probe.bin, uninstallArgs, dir, "capture");
+        cleanupRan.push(uninstallRender);
+        if (unRes.status === 0) {
+          message += ` — uninstalled partial record: ${uninstallRender}`;
         }
-        cleanupRan.push(rendered);
+      }
+      if (failedVerdict && !keptReason) message += ` — registration after command: ${describeVerdict(failedVerdict)}`;
+      // Keep a newly healthy registration intact too. This late check reduces destructive cleanup,
+      // but is not serialization: simultaneous installers on one config remain unsupported.
+      if (addedMarketplace) {
+        const rollbackState = registrationVerdict(readRegistration(dir, spec));
+        if (hadHealthyRecord || rollbackState.state === "registered") {
+          // Native marketplace removal also uninstalls its plugins and clears their settings.
+          // Even an add owned by this run cannot be rolled back without harming prior state.
+          message += " — kept this run's marketplace add to preserve plugin state";
+        } else if (rollbackState.state === "unreadable") {
+          message += ` — skipped marketplace rollback: ${describeVerdict(rollbackState)}`;
+        } else {
+          const rollback = ["plugin", "marketplace", "remove", spec.marketplaceName];
+          const rendered = renderClaudeCommand(dir, rollback);
+          opts.log(`    rolling back this run's marketplace add: ${rendered}`);
+          const res = spawner(probe.bin, rollback, dir, "capture");
+          if (res.status === 0) {
+            message += ` — rolled back this run's marketplace add: ${rendered}`;
+          } else {
+            const detail = res.stderr.trim() || res.stdout.trim();
+            message += ` — rollback FAILED (exit ${res.status ?? "?"}${detail ? `: ${detail}` : ""}): ${rendered}`;
+          }
+          cleanupRan.push(rendered);
+        }
+      }
+      if (keptReason) {
+        const finalVerdict = cleanupRan.length > 0 ? registrationVerdict(readRegistration(dir, spec)) : current;
+        message += ` — ${keptReason}; current registration: ${describeVerdict(finalVerdict)}`;
       }
       ran[dir] = [...executed, ...cleanupRan];
       opts.log(`    failed: ${message}`);
