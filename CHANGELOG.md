@@ -7,7 +7,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Fixed
 
-- A failed native Claude plugin update no longer uninstalls a previously healthy registration or clears its enabled setting. The command still fails and reports the current on-disk registration; fresh/repair install rollback remains in place. Failures before attempting a plugin mutation no longer uninstall existing state (#121).
+- A failed native Claude plugin update no longer uninstalls a previously healthy registration or clears its enabled setting. The command still fails and reports the current on-disk registration; fresh/repair install rollback remains in place when it cannot remove an intact prior plugin. A repaired marketplace is retained on failure when removing it would also delete the prior plugin record and enabled setting. Failures before attempting a plugin mutation no longer uninstall existing state (#121).
 
 ## [0.11.7] - 2026-11-29
 

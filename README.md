@@ -331,7 +331,9 @@ then re-derives from disk that the marketplace entry, the install record (with a
 version) and the payload under `<target>/plugins/cache/wicked-garden/wicked-garden/<version>/`
 (with a matching `plugin.json` version) all exist. If the run added the marketplace and the
 install then fails, the add is rolled back (`claude plugin marketplace remove wicked-garden`)
-unless rollback would touch unreadable state or break a newly healthy registration.
+unless rollback would touch unreadable state or remove an intact prior plugin or a currently healthy registration.
+Native marketplace removal also deletes its plugin records and enabled settings, so a repaired marketplace
+is kept when needed to preserve the pre-existing plugin; the failed update still exits with an error.
 After a failed update the installer does not uninstall a previously healthy plugin, and still exits with an error. The
 error reports the current registration from disk; it does not claim an update succeeded or
 that a payload damaged by the native CLI is healthy. Fresh/repair attempts with no healthy prior record

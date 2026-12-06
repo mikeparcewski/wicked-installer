@@ -918,7 +918,11 @@ export function planClaudePlugin(spec: ClaudePluginSpec, opts: PlanOptions): Pla
     for (const p of plan.probes) lines.push(`probe:   ${p}`);
     for (const c of plan.commands) lines.push(`  ${c.render}    (${c.because})`);
     if (plan.commands.some((c) => c.args[1] === "marketplace" && c.args[2] === "add")) {
-      lines.push(`  if the install then fails: ${renderClaudeCommand(dir, ["plugin", "marketplace", "remove", spec.marketplaceName])}    (rolls back this run's marketplace add)`);
+      if (plan.registration.installed.some((e) => !!e.version && e.payload.ok)) {
+        lines.push("  if the update or repair fails: keep this run's marketplace add to preserve the pre-existing plugin");
+      } else {
+        lines.push(`  if the install then fails: ${renderClaudeCommand(dir, ["plugin", "marketplace", "remove", spec.marketplaceName])}    (rolls back this run's marketplace add) unless registration is healthy or unreadable at cleanup`);
+      }
     }
     lines.push(`  → payload ${cacheRoot(dir, spec)}/<version>`);
     if (plan.registration.bareCopy) lines.push(`  note: bare copy at ${plan.registration.bareCopy.path} is loaded by nothing (copy only, unregistered)`);
@@ -938,9 +942,10 @@ export type RegisterResult =
  * The live run: probe, then per config dir — in order, each reported — execute exactly the
  * planned commands with CLAUDE_CONFIG_DIR pinned and re-derive the registration from disk
  * (Claude Code exiting 0 is a claim; a `registered` verdict is the evidence). If THIS run
- * added the marketplace and the install then fails, the add is rolled back with
- * `claude plugin marketplace remove`. A registration that was healthy before this run
- * is never uninstalled as rollback: a failed update must not remove a working plugin.
+ * added the marketplace and the install then fails, the add is rolled back only when
+ * that cannot remove an intact prior plugin or a currently healthy registration.
+ * Native `marketplace remove` cascades to plugin records/settings too, so a repaired
+ * marketplace is kept when needed to protect the pre-existing plugin.
  * Every dir is attempted; the run fails if any dir failed (dirs registered before a later
  * failure stay registered — reported, not undone).
  */
@@ -1022,9 +1027,13 @@ export function registerClaudePlugin(spec: ClaudePluginSpec, opts: RegisterOptio
       if (failedVerdict && !keptReason) message += ` — registration after command: ${describeVerdict(failedVerdict)}`;
       // Keep a newly healthy registration intact too. This late check reduces destructive cleanup,
       // but is not serialization: simultaneous installers on one config remain unsupported.
-      if (addedMarketplace && !(current.state === "registered" && !hadHealthyRecord)) {
+      if (addedMarketplace) {
         const rollbackState = registrationVerdict(readRegistration(dir, spec));
-        if (rollbackState.state === "unreadable") {
+        if (hadHealthyRecord || rollbackState.state === "registered") {
+          // Native marketplace removal also uninstalls its plugins and clears their settings.
+          // Even an add owned by this run cannot be rolled back without harming prior state.
+          message += " — kept this run's marketplace add to preserve plugin state";
+        } else if (rollbackState.state === "unreadable") {
           message += ` — skipped marketplace rollback: ${describeVerdict(rollbackState)}`;
         } else {
           const rollback = ["plugin", "marketplace", "remove", spec.marketplaceName];

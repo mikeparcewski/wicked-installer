@@ -1,0 +1,11 @@
+{
+  "plugins/known_marketplaces.json": {},
+  "plugins/installed_plugins.json": {
+    "version": 2,
+    "plugins": {}
+  },
+  "settings.json": {
+    "enabledPlugins": {},
+    "extraKnownMarketplaces": {}
+  }
+}

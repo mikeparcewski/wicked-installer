@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudePluginSpec, readRegistration, registerClaudePlugin, registrationVerdict, spawnClaude } from "../dist/claude-plugin.js";
+import { claudePluginSpec, planClaudePlugin, readRegistration, registerClaudePlugin, registrationVerdict, spawnClaude } from "../dist/claude-plugin.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures", "claude-2.1.325-registration");
@@ -41,6 +41,13 @@ function execute(dirs, action, options = {}) {
       spawner: (_bin, args, dir) => {
         if (args[0] === "--version") return { ...ok, stdout: "2.1.325 (Claude Code)" };
         calls.push({ args, dir });
+        if (args[1] === "marketplace" && args[2] === "remove") {
+          // Native Claude 2.1.325 also removes this marketplace's plugin records and
+          // enabled settings. Modeling only known_marketplaces.json hides data loss.
+          const removed = JSON.parse(readFileSync(join(fixture, "after-marketplace-remove.json"), "utf8"));
+          for (const [path, data] of Object.entries(removed)) writeFileSync(join(dir, path), JSON.stringify(data));
+          return ok;
+        }
         if (args[1] === "uninstall") {
           writeFileSync(join(dir, "plugins/installed_plugins.json"), JSON.stringify({ version: 2, plugins: {} }));
           writeFileSync(join(dir, "settings.json"), JSON.stringify({ enabledPlugins: {} }));
@@ -165,20 +172,42 @@ test("real spawn reports a signal-terminated child as started", { skip: process.
   assert.equal(result.started, true);
 });
 
-test("missing marketplace repair keeps existing plugin state when update fails and reports the final rollback state", t => {
-  const dir = scratch(t); seed(dir); const before = bytes(dir);
-  rmSync(join(dir, "plugins/known_marketplaces.json"));
-  const result = execute([dir], args => {
-    if (args[1] === "update") return failed;
-    if (args[2] === "add") writeFileSync(join(dir, "plugins/known_marketplaces.json"), before["plugins/known_marketplaces.json"]);
-    if (args[2] === "remove") writeFileSync(join(dir, "plugins/known_marketplaces.json"), "{}");
-    return ok;
+for (const variant of ["failed update", "unstarted update", "damaged update", "mixed-scope repair"]) {
+  test(`missing marketplace ${variant} keeps the prior plugin and the repaired marketplace`, t => {
+    const dir = scratch(t); seed(dir); const before = bytes(dir);
+    if (variant === "mixed-scope repair") {
+      const installed = JSON.parse(before["plugins/installed_plugins.json"]);
+      installed.plugins[spec.pluginId].push({ ...installed.plugins[spec.pluginId][0], scope: "project", version: "12.72.0-project", installPath: join(dir, "plugins/cache/wicked-garden/wicked-garden/12.72.0-project") });
+      before["plugins/installed_plugins.json"] = JSON.stringify(installed);
+      writeFileSync(join(dir, "plugins/installed_plugins.json"), before["plugins/installed_plugins.json"]);
+    }
+    rmSync(join(dir, "plugins/known_marketplaces.json"));
+    const result = execute([dir], args => {
+      if (args[1] === "update" || args[1] === "install") {
+        if (variant === "damaged update") rmSync(join(dir, "plugins/cache/wicked-garden/wicked-garden/12.72.0/.claude-plugin/plugin.json"));
+        return variant === "unstarted update" ? { ...failed, status: null, started: false } : failed;
+      }
+      if (args[2] === "add") writeFileSync(join(dir, "plugins/known_marketplaces.json"), before["plugins/known_marketplaces.json"]);
+      return ok;
+    });
+    assert.ok(result.error);
+    assert.deepEqual(bytes(dir), before, "existing registry/settings survive and the repaired marketplace remains");
+    assert.deepEqual(result.calls.map(c => c.args), [["plugin", "marketplace", "add", spec.source], ["plugin", variant === "mixed-scope repair" ? "install" : "update", spec.pluginId]]);
+    assert.match(result.error.message, /kept this run's marketplace add to preserve plugin state/);
+    const expected = ["damaged update", "mixed-scope repair"].includes(variant) ? "partially registered" : "registered";
+    assert.ok(result.error.message.includes(`current registration: ${expected}`));
   });
-  assert.ok(result.error);
-  assert.equal(readFileSync(join(dir, "plugins/installed_plugins.json"), "utf8"), before["plugins/installed_plugins.json"]);
-  assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), before["settings.json"]);
-  assert.ok(!result.calls.some(c => c.args[1] === "uninstall"));
-  assert.match(result.error.message, /current registration: partially registered/);
+}
+test("dry run keeps a missing marketplace repair on failure when an intact record predates the run", t => {
+  const dir = scratch(t); seed(dir); rmSync(join(dir, "plugins/known_marketplaces.json"));
+  const outcome = planClaudePlugin(spec, {
+    configDirs: { dirs: [dir], origin: "env" }, source: spec.source,
+    env: { WICKED_CLAUDE_BIN: join(here, "claude-stub.mjs") },
+    spawner: () => ({ ...ok, stdout: "2.1.325 (Claude Code)" }),
+  });
+  assert.deepEqual(outcome.failures, []);
+  assert.match(outcome.lines.join("\n"), /keep this run's marketplace add to preserve the pre-existing plugin/);
+  assert.doesNotMatch(outcome.lines.join("\n"), /plugin marketplace remove/);
 });
 test("failure of the second healthy scope update preserves all prior records", t => {
   const dir = scratch(t); seed(dir);
