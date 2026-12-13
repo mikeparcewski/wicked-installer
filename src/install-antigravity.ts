@@ -275,14 +275,36 @@ function commandExists(cmd: string): boolean {
   return spawnSync(probe, [cmd], { stdio: "ignore" }).status === 0;
 }
 
+// Quote npm/npx shim arguments using the Windows recipe in INTERFACE.md §1.1.
+function winQuote(arg: string): string {
+  if (arg === "") return '""';
+  // Bare pass-through only for a conservatively safe, metacharacter-free set (no %).
+  if (/^[A-Za-z0-9_@+=:,./\\-]+$/.test(arg)) return arg;
+  let out = '"';
+  for (let i = 0; i < arg.length; ) {
+    let slashes = 0;
+    while (i < arg.length && arg[i] === "\\") { slashes += 1; i += 1; }
+    if (i === arg.length) { out += "\\".repeat(slashes * 2); break; }        // before closing quote
+    else if (arg[i] === '"') { out += "\\".repeat(slashes * 2 + 1) + '"'; i += 1; } // doubled + escaped
+    else { out += "\\".repeat(slashes) + arg[i]; i += 1; }
+  }
+  return `${out}"`;
+}
+
 function run(cmd: string, args: string[], options: Options, cwd?: string, capture = false): string {
   const rendered = [cmd, ...args].join(" ");
   if (options.dryRun) {
     log(options, `  dry-run: ${rendered}${cwd ? `  (cwd: ${cwd})` : ""}`);
     return "";
   }
-  const result = spawnSync(cmd, args, {
+  const useShell = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
+  // cmd can reinterpret these characters even when an argument is quoted.
+  if (useShell && args.some((arg) => /[%!"\r\n]/.test(arg))) {
+    throw new Error("cannot safely pass an argument containing %, !, a quote, or a line break to the Windows npm shim");
+  }
+  const result = spawnSync(cmd, useShell ? args.map(winQuote) : args, {
     cwd,
+    shell: useShell,
     encoding: "utf8",
     stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
   });
