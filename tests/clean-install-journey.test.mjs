@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync, mkdirSync, symlinkSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +31,11 @@ const ROUTES = {
   "/api/v1/system": { body: row("ok", "ready (context rancher-desktop): 0 run namespaces") },
 };
 const sync = (rc, err = "") => () => ({ status: rc, stderr: err });
-const base = (url, extra = []) => J.parseArgs(["--url", url, "--scratch", mkdtempSync(join(tmpdir(), "cij-")), ...extra]);
+const dirs = [];
+const scratchDir = () => { const d = mkdtempSync(join(tmpdir(), "cij-")); dirs.push(d); return d; };
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const base = (url, extra = []) => J.parseArgs(["--url", url, "--scratch", scratchDir(), ...extra]);
+const quiet = { noSignals: true };
 const byStep = (r, s) => r.steps.find((x) => x.step === s);
 
 test("parseArgs: defaults, refuses 7701, unknown flags and bad tags", () => {
@@ -45,7 +50,7 @@ test("parseArgs: defaults, refuses 7701, unknown flags and bad tags", () => {
 test("every step passes on a healthy daemon; signed-out seats are not a failure", async () => {
   const d = await daemon(ROUTES);
   try {
-    const r = await J.runJourney(base(d.url), { spawnSync: sync(0) });
+    const r = await J.runJourney(base(d.url), { ...quiet, spawnSync: sync(0) });
     assert.deepEqual(r.steps.map((s) => `${s.step}:${s.status}`), ["install:skip", "health:pass", "roster:pass", "cluster:pass", "namespace:skip"]);
     assert.match(byStep(r, "roster").detail, /claude:signed-out/);
   } finally { d.srv.close(); }
@@ -54,7 +59,7 @@ test("every step passes on a healthy daemon; signed-out seats are not a failure"
 test("a missing own namespace fails the namespace step and names the install command", async () => {
   const d = await daemon(ROUTES);
   try {
-    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { spawnSync: sync(1, 'Error from server (NotFound): namespaces "wicked-sys-wabc" not found') });
+    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { ...quiet, spawnSync: sync(1, 'Error from server (NotFound): namespaces "wicked-sys-wabc" not found') });
     const ns = byStep(r, "namespace");
     assert.equal(ns.status, "fail");
     assert.match(ns.hint, /wicked-core cluster install --admin-context rancher-desktop --home/);
@@ -66,10 +71,10 @@ test("a cluster row that is down fails with the daemon's own remedy; an off row 
   const down = await daemon({ ...ROUTES, "/api/v1/system": { body: row("down", "no Kubernetes cluster is configured", "Run the install") } });
   const off = await daemon({ ...ROUTES, "/api/v1/system": { body: row("off", "not used: seats run on the host floor") } });
   try {
-    const a = await J.runJourney(base(down.url), { spawnSync: sync(1, "x") });
+    const a = await J.runJourney(base(down.url), { ...quiet, spawnSync: sync(1, "x") });
     assert.equal(byStep(a, "cluster").status, "fail");
     assert.equal(byStep(a, "cluster").hint, "Run the install");
-    const b = await J.runJourney(base(off.url), { spawnSync: sync(1, "x") });
+    const b = await J.runJourney(base(off.url), { ...quiet, spawnSync: sync(1, "x") });
     assert.equal(byStep(b, "cluster").status, "skip");
     assert.equal(byStep(b, "namespace").status, "skip");
   } finally { down.srv.close(); off.srv.close(); }
@@ -78,7 +83,7 @@ test("a cluster row that is down fails with the daemon's own remedy; an off row 
 test("an empty roster and a non-ok health fail", async () => {
   const d = await daemon({ ...ROUTES, "/api/v1/health": { body: { status: "degraded" } }, "/api/v1/roster": { body: { roster: [] } } });
   try {
-    const r = await J.runJourney(base(d.url), { spawnSync: sync(0) });
+    const r = await J.runJourney(base(d.url), { ...quiet, spawnSync: sync(0) });
     assert.equal(byStep(r, "health").status, "fail");
     assert.equal(byStep(r, "roster").status, "fail");
   } finally { d.srv.close(); }
@@ -88,38 +93,107 @@ test("a bearer token comes from the named variable, is sent as a header, and is 
   const d = await daemon(Object.fromEntries(Object.entries(ROUTES).map(([k, v]) => [k, { ...v, status: 401 }])));
   process.env.CIJ_TEST_TOKEN = "sekrit";
   try {
-    const r = await J.runJourney(base(d.url, ["--token-env", "CIJ_TEST_TOKEN"]), { spawnSync: sync(0) });
+    const r = await J.runJourney(base(d.url, ["--token-env", "CIJ_TEST_TOKEN"]), { ...quiet, spawnSync: sync(0) });
     assert.equal(byStep(r, "health").status, "pass");
     assert.ok(d.seen.every((s) => s.auth === "Bearer sekrit"));
     assert.ok(!J.render(r.steps).includes("sekrit") && !JSON.stringify(r).includes("sekrit"));
-    const noTok = await J.runJourney(base(d.url), { spawnSync: sync(0) });
+    const noTok = await J.runJourney(base(d.url), { ...quiet, spawnSync: sync(0) });
     assert.match(byStep(noTok, "health").hint, /--token-env/);
   } finally { delete process.env.CIJ_TEST_TOKEN; d.srv.close(); }
 });
 
 test("install failure stops the journey; the install runs with the scratch HOME and prefix, not the real ones", async () => {
   let call = null;
-  const args = J.parseArgs(["--tag", "next", "--scratch", mkdtempSync(join(tmpdir(), "cij-"))]);
-  const r = await J.runJourney(args, { spawnSync: (cmd, a, o) => { call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
+  const args = J.parseArgs(["--tag", "next", "--scratch", scratchDir()]);
+  const r = await J.runJourney(args, { ...quiet, spawnSync: (cmd, a, o) => { call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
   assert.deepEqual(r.steps.map((s) => `${s.step}:${s.status}`), ["install:fail"]);
-  assert.deepEqual(call.a, ["-y", "wicked-installer@next", "install", "wicked-crew"]);
-  assert.ok(call.o.env.HOME.startsWith(args.scratch) && call.o.env.npm_config_prefix.startsWith(args.scratch) && call.o.env.WICKED_HOME.startsWith(args.scratch));
+  assert.deepEqual(call.a, ["-y", "wicked-installer@latest", "install", "wicked-crew"]);
+  assert.equal(call.o.env.npm_config_tag, "next");
+  assert.ok(call.o.env.HOME.startsWith(args.scratch) && call.o.env.npm_config_prefix.startsWith(args.scratch) && call.o.env.TMPDIR.startsWith(args.scratch));
   assert.equal(call.o.env.CREW_PORT, "7791");
 });
 
 test("daemonNamespace matches the engine's naming for a fixed home", () => {
-  // sha256("/nonexistent/wicked-home") first 12 hex, as crew gatewayNamespace computes it
-  assert.match(J.daemonNamespace("/nonexistent/wicked-home"), /^wicked-sys-w[0-9a-f]{12}$/);
-  assert.equal(J.daemonNamespace("/nonexistent/wicked-home"), J.daemonNamespace("/nonexistent/wicked-home"));
+  // Independent value: printf %s /nonexistent/wicked-home | shasum -a 256 -> first 12 hex (crew gatewayNamespace, core daemon_namespace_name)
+  assert.equal(J.daemonNamespace("/nonexistent/wicked-home"), "wicked-sys-w1d54d8a01ce2");
 });
 
 test("with --state-home a healthy daemon passes the namespace step, and kubectl is asked for that home's namespace", async () => {
   const d = await daemon(ROUTES);
   let asked = null;
   try {
-    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { spawnSync: (c, a) => { asked = a; return { status: 0, stderr: "" }; } });
+    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { ...quiet, spawnSync: (c, a) => { asked = a; return { status: 0, stderr: "" }; } });
     assert.equal(byStep(r, "namespace").status, "pass");
     assert.deepEqual(asked.slice(0, 4), ["--context", "rancher-desktop", "get", "namespace"]);
-    assert.equal(asked[4], J.daemonNamespace("/nonexistent/h"));
+    assert.equal(asked[4], "wicked-sys-wd917edb8c7ab");
   } finally { d.srv.close(); }
+});
+
+// ── the start-the-daemon path (no daemon, installer or cluster is really started) ──
+const fakeChild = () => { const c = new EventEmitter(); c.pid = 4242; c.killed = []; c.kill = (sig) => { c.killed.push(sig); setImmediate(() => c.emit("exit", 0)); return true; }; return c; };
+const own = (extra = []) => J.parseArgs(["--skip-install", "--port", "7799", "--scratch", scratchDir(), ...extra]);
+
+test("start path: spawns wicked-crew on the scratch port with a whitelisted env, then stops it by pid", async () => {
+  const d = await daemon(ROUTES);
+  const child = fakeChild();
+  let spawned = null;
+  process.env.CLAUDE_CONFIG_DIR = "/real/claude-config"; process.env.CIJ_TEST_TOKEN = "sekrit";
+  try {
+    const args = own(["--token-env", "CIJ_TEST_TOKEN"]);
+    const r = await J.runJourney(args, { ...quiet, portTaken: async () => false, spawn: (c, a, o) => { spawned = { c, a, o }; return child; }, waitHealthy: async () => true, getJson: (b, p, t) => { assert.equal(b, "http://127.0.0.1:7799"); assert.equal(t, "sekrit"); return fetch(`${d.url}${p}`).then(async (x) => ({ status: x.status, body: await x.json() })); }, spawnSync: sync(0) });
+    assert.deepEqual(r.steps.slice(0, 2).map((s) => `${s.step}:${s.status}`), ["install:skip", "serve:pass"]);
+    assert.equal(spawned.c, "wicked-crew");
+    assert.deepEqual(spawned.a, ["serve", "--port", "7799"]);
+    const env = spawned.o.env;
+    assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+    assert.equal(env.CIJ_TEST_TOKEN, undefined);
+    assert.ok(env.HOME.startsWith(args.scratch));
+    assert.ok(env.PATH.split(":").every((p) => p.startsWith(args.scratch) || p === "/usr/bin" || p === "/bin"), env.PATH);
+    assert.deepEqual(child.killed, ["SIGTERM"]);
+  } finally { delete process.env.CLAUDE_CONFIG_DIR; delete process.env.CIJ_TEST_TOKEN; d.srv.close(); }
+});
+
+test("start path: an occupied port fails serve and spawns nothing", async () => {
+  let spawned = false;
+  const r = await J.runJourney(own(), { ...quiet, portTaken: async () => true, spawn: () => { spawned = true; return fakeChild(); } });
+  assert.equal(byStep(r, "serve").status, "fail");
+  assert.match(byStep(r, "serve").detail, /already in use/);
+  assert.equal(spawned, false);
+});
+
+test("start path: a daemon that exits at once fails serve (no crash) and the scratch dir is kept with its log", async () => {
+  const child = fakeChild();
+  const args = own();
+  const r = await J.runJourney(args, { ...quiet, portTaken: async () => false, spawn: () => { setImmediate(() => child.emit("error", new Error("ENOENT"))); return child; }, waitHealthy: async (b, t, ms, exited) => { while (!exited()) await new Promise((x) => setTimeout(x, 5)); return false; } });
+  assert.equal(byStep(r, "serve").status, "fail");
+  assert.match(byStep(r, "serve").detail, /exited/);
+  assert.match(byStep(r, "serve").hint, /serve\.log/);
+  assert.ok(existsSync(args.scratch));
+});
+
+test("a network failure is a FAIL step, not a crash", async () => {
+  const r = await J.runJourney(base("http://127.0.0.1:1"), { ...quiet, spawnSync: sync(0) });
+  assert.deepEqual(r.steps.filter((s) => s.status === "fail").map((s) => s.step), ["health", "roster", "cluster"]);
+});
+
+test("a malformed response shape is a FAIL, not a crash", async () => {
+  const d = await daemon({ ...ROUTES, "/api/v1/system": { body: { infra: [null] } }, "/api/v1/roster": { body: { roster: [null] } } });
+  try {
+    const r = await J.runJourney(base(d.url), { ...quiet, spawnSync: sync(0) });
+    assert.equal(byStep(r, "cluster")?.status ?? byStep(r, "response").status, "fail");
+  } finally { d.srv.close(); }
+});
+
+test("--url refuses the real daemon's port; a token echoed by a response is redacted", () => {
+  assert.throws(() => J.parseArgs(["--url", "http://127.0.0.1:7701"]), /7701/);
+  assert.throws(() => J.parseArgs(["--url", "ftp://x"]), /http/);
+  assert.equal(J.redactor("sekrit")("a sekrit b"), "a [token] b");
+});
+
+test("a scratch home that is a symlink out of the scratch dir is refused", async () => {
+  const outside = scratchDir();
+  const args = J.parseArgs(["--skip-install", "--scratch", scratchDir()]);
+  symlinkSync(outside, join(args.scratch, "home"));
+  const r = await J.runJourney(args, { ...quiet, portTaken: async () => { throw new Error("must not get here"); } });
+  assert.equal(byStep(r, "scratch").status, "fail");
 });

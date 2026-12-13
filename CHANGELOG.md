@@ -7,7 +7,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Added
 
-- `scripts/clean-install-journey.mjs`: the automated clean-install journey. It installs wicked-crew (`--tag next` or `latest`) into a scratch home and prefix, starts the daemon on a scratch port, and reports PASS/FAIL/SKIP per step: install, serve, health, roster, cluster, and the daemon's own namespace. It never signs a seat in and never touches the real home or port 7701. Refs #86.
+- `scripts/clean-install-journey.mjs`: the automated clean-install journey. It installs wicked-crew (`--tag next` or `latest`) into a scratch home and prefix (whitelisted environment, scratch-only PATH), starts the daemon on a scratch port, and reports PASS/FAIL/SKIP per step: install, serve, health, roster, cluster, and the daemon's own namespace. It never signs a seat in and never touches the real home or port 7701. Refs #86.
 
 ## [0.11.8] - 2026-12-06
 
