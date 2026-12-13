@@ -155,7 +155,7 @@ test("start path: spawns wicked-crew on the scratch port with a whitelisted env,
 
 test("start path: an occupied port fails serve and spawns nothing", async () => {
   let spawned = false;
-  const r = await J.runJourney(own(), { ...quiet, portTaken: async () => true, spawn: () => { spawned = true; return fakeChild(); } });
+  const r = await J.runJourney(own(), { ...quiet, spawnSync: sync(0), portTaken: async () => true, spawn: () => { spawned = true; return fakeChild(); } });
   assert.equal(byStep(r, "serve").status, "fail");
   assert.match(byStep(r, "serve").detail, /already in use/);
   assert.equal(spawned, false);
@@ -164,7 +164,7 @@ test("start path: an occupied port fails serve and spawns nothing", async () => 
 test("start path: a daemon that exits at once fails serve (no crash) and the scratch dir is kept with its log", async () => {
   const child = fakeChild();
   const args = own();
-  const r = await J.runJourney(args, { ...quiet, portTaken: async () => false, spawn: () => { setImmediate(() => child.emit("error", new Error("ENOENT"))); return child; }, waitHealthy: async (b, t, ms, exited) => { while (!exited()) await new Promise((x) => setTimeout(x, 5)); return false; } });
+  const r = await J.runJourney(args, { ...quiet, spawnSync: sync(0), portTaken: async () => false, spawn: () => { setImmediate(() => child.emit("error", new Error("ENOENT"))); return child; }, waitHealthy: async (b, t, ms, exited) => { while (!exited()) await new Promise((x) => setTimeout(x, 5)); return false; } });
   assert.equal(byStep(r, "serve").status, "fail");
   assert.match(byStep(r, "serve").detail, /exited/);
   assert.match(byStep(r, "serve").hint, /serve\.log/);
