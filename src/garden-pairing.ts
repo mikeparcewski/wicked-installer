@@ -123,7 +123,14 @@ export function gardenPairing(opts: {
   }
   if (opts.dryRun) return { action: "planned", message: `dry-run: would check that wicked-garden@latest's core-ts floor is met by this wicked-crew (core-ts ${core})` };
   const manifest = (opts.published ?? (() => publishedGarden(env, platform)))();
-  if (manifest === undefined) return { action: "noted", message: `could not read wicked-garden@latest's core-ts floor (npm view); this wicked-crew runs core-ts ${core}` };
+  if (manifest === undefined) {
+    const floor = FIELDLESS_GARDEN_FLOOR.coreTs;
+    const message = `could not read wicked-garden@latest's core-ts floor (npm view); this wicked-crew runs core-ts ${core}`;
+    if (below(core, floor)) {
+      return { action: "refused", message: `${message}, but garden ${FIELDLESS_GARDEN_FLOOR.fromGarden} and later need core-ts ${floor} or newer: upgrade wicked-crew first, then install wicked-garden` };
+    }
+    return { action: "noted", message };
+  }
   const floor = gardenCoreFloor(manifest);
   if (floor === undefined || !below(core, floor)) return { action: "ok", message: "" };
   const v = typeof manifest.version === "string" ? manifest.version : "latest";
