@@ -63,13 +63,28 @@ test("a published garden from 12.69.0 without the field carries floor 0.9.0; an 
   assert.equal(gardenCoreFloor({ version: "12.70.0", wicked: { coreTsFloor: "0.12.0" } }), "0.12.0");
 });
 
-test("dry-run spawns nothing (no npm view) and says what it would check; an unreadable registry is a note", { skip }, (t) => {
+test("dry-run spawns nothing (no npm view) and says what it would check", { skip }, (t) => {
   const env = sandbox(t, "0.8.5");
   const dry = gardenPairing({ productIds: ["wicked-garden"], dryRun: true, env, platform: "linux", published: () => assert.fail("dry-run") });
   assert.equal(dry.action, "planned");
   assert.match(dry.message, /core-ts 0\.8\.5/);
-  const off = gardenPairing({ productIds: ["wicked-garden"], dryRun: false, env, platform: "linux", published: () => undefined });
-  assert.equal(off.action, "noted");
+});
+
+test("an unreadable registry enforces the known floor and warns when the crew meets it", { skip }, (t) => {
+  const checkOffline = (core) => gardenPairing({
+    productIds: ["wicked-garden"], dryRun: false, env: sandbox(t, core), platform: "linux", published: () => undefined,
+  });
+  for (const core of ["0.8.5", "0.9.0-rc.1"]) {
+    const r = checkOffline(core);
+    assert.equal(r.action, "refused");
+    assert.match(r.message, /core-ts 0\.9\.0 or newer/);
+    assert.match(r.message, /upgrade wicked-crew first/);
+    assert.equal(quiet(() => pairingRefused(["wicked-garden"], { dryRun: false }, () => r)).r, true);
+  }
+  const r = checkOffline("0.9.0");
+  assert.equal(r.action, "noted");
+  assert.match(r.message, /could not read/);
+  assert.equal(quiet(() => pairingRefused(["wicked-garden"], { dryRun: false }, () => r)).r, false);
 });
 
 test("the real npm seam: a fieldless garden's `npm view` prints a bare version string, and the gate still refuses", { skip }, (t) => {
