@@ -112,6 +112,15 @@ export function checkNamespace(ns, getRc, getErr, installCmd) {
   return result("namespace", "fail", `could not read ${ns}: ${getErr.split("\n")[0].slice(0, 160)}`, "is Kubernetes running?");
 }
 
+/** The cleanup for one scratch daemon's cluster objects, as plain kubectl (the engine's `cluster uninstall` failed under a
+ *  cleared environment with "context not found"): its namespace, then the role, binding and admission policy and binding
+ *  named with the same hash. Only objects carrying THIS namespace's hash are matched. */
+export function cleanupCommands(ns, context) {
+  const hash = ns.replace(/^wicked-sys-/, "");
+  const k = `kubectl --context ${context}`;
+  return `${k} delete namespace ${ns}; ${k} get clusterrole,clusterrolebinding,validatingadmissionpolicy,validatingadmissionpolicybinding -o name | grep ${hash} | xargs ${k} delete`;
+}
+
 /** Redact the bearer token (and its header form) from any text before it is shown. */
 export function redactor(token) {
   if (!token) return (t) => t;
@@ -269,7 +278,7 @@ export async function runJourney(args, deps = {}) {
       const ns = daemonNamespace(home2);
       const k = spawnSyncFn(env.WICKED_KUBECTL ?? "kubectl", ["--context", args.context, "get", "namespace", ns], { env, encoding: "utf8", timeout: 30_000 });
       out.push(checkNamespace(ns, k.status, `${k.stderr ?? ""}`, `wicked-core cluster install --admin-context ${args.context} --home <the daemon's state home>`));
-      if (!args.url && k.status === 0) out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} stays in the cluster; remove it with: wicked-core cluster uninstall --admin-context ${args.context} --home ${stateHome} (run before deleting the scratch dir, which ${ownsScratch && !keep ? "this run deletes" : "is kept"})`));
+      if (!args.url && k.status === 0) out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} and its cluster-scoped objects stay in the cluster. Remove exactly them with: ${cleanupCommands(ns, args.context)}`));
     }
   } catch (e) {
     fail("journey", `unexpected error: ${e?.message ?? e}`);

@@ -203,3 +203,9 @@ test("the container CLI keeps its real config dir (docker contexts) even under a
   assert.equal(env.DOCKER_CONFIG, "/real/.docker");
   assert.equal(env.HOME, "/s/home");
 });
+
+test("the cleanup line is plain kubectl for exactly this daemon's hash", () => {
+  const c = J.cleanupCommands("wicked-sys-w290c92e33ccf", "rancher-desktop");
+  assert.match(c, /kubectl --context rancher-desktop delete namespace wicked-sys-w290c92e33ccf;/);
+  assert.match(c, /grep w290c92e33ccf \| xargs kubectl --context rancher-desktop delete$/);
+});
