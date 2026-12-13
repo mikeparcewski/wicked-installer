@@ -146,6 +146,8 @@ Open http://127.0.0.1:7701, go to **Helpers**, and sign in Claude Code and Codex
 
 Check it in a second Terminal window: `curl -s http://127.0.0.1:7701/api/v1/health` should report `"status":"ok"`. Then register a repository under **Repositories** and ask the Desk chat about it. **From a URL** clones with the git on this computer, so a private repository works there only if `git clone` of that URL already works in your Terminal without asking for a password. Otherwise clone it yourself and add its folder with **On this computer**.
 
+To check a fresh install end to end without touching your own home, run the journey script from a clone of wicked-installer: `node scripts/clean-install-journey.mjs --tag latest` (or `--tag next`). It installs into a scratch directory, starts a daemon on port 7791, and prints PASS, FAIL or SKIP for the install, health, roster, cluster and the daemon's own namespace, with a fix beside a failure when it knows one. The installer sees only a kubeconfig cut down to the one `--context` (default `rancher-desktop`), never your others. Signing in a seat stays your step.
+
 ## Windows install (WSL2)
 
 > **Experimental: the Linux half is tested; Windows itself has not been run end to end yet.** If you're testing on Windows, please [tell us](#if-youre-testing-on-windows-tell-us-about) what you see.
