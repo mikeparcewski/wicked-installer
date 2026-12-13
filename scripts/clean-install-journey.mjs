@@ -164,7 +164,7 @@ function linkTools(dir, pathVar, extraDirs) {
 
 /** The only environment the installer and daemon see: scratch HOME and prefix, no inherited wicked/Claude/bus
  *  overrides and no token. */
-export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, inherit = process.env }) {
+export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, dockerConfig = null, inherit = process.env }) {
   const env = {
     HOME: home, USERPROFILE: home, TMPDIR: join(scratch, "tmp"), CREW_PORT: String(port),
     npm_config_prefix: prefix, npm_config_cache: join(scratch, "npm-cache"), npm_config_tag: tag, npm_config_update_notifier: "false",
@@ -173,6 +173,9 @@ export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, 
   };
   for (const k of ["LANG", "LC_ALL", "TERM", "DOCKER_HOST", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) if (inherit[k]) env[k] = inherit[k];
   if (kubectl) env.WICKED_KUBECTL = kubectl;
+  // The container CLI finds its engine through its config dir (docker contexts); with a scratch HOME it would fall back to
+  // a socket nobody serves. Point it at the real config dir (read by the CLI only; nothing is written there by the journey).
+  if (dockerConfig) env.DOCKER_CONFIG = dockerConfig;
   return env;
 }
 
@@ -208,7 +211,7 @@ export async function runJourney(args, deps = {}) {
   const kubeconfig = process.env.KUBECONFIG ?? join(realHome, ".kube", "config");
   const toolsDir = join(scratch, "tools");
   const linked = linkTools(toolsDir, process.env.PATH ?? "", [join(realHome, ".rd", "bin")]);
-  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null });
+  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null, dockerConfig: process.env.DOCKER_CONFIG ?? (existsSync(join(realHome, ".docker")) ? join(realHome, ".docker") : null) });
   if (args.tokenEnv && !token) fail("token", `--token-env ${args.tokenEnv} names a variable that is not set`);
 
   const finish = async () => {

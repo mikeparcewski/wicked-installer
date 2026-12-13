@@ -197,3 +197,9 @@ test("a scratch home that is a symlink out of the scratch dir is refused", async
   const r = await J.runJourney(args, { ...quiet, portTaken: async () => { throw new Error("must not get here"); } });
   assert.equal(byStep(r, "scratch").status, "fail");
 });
+
+test("the container CLI keeps its real config dir (docker contexts) even under a scratch HOME", () => {
+  const env = J.childEnv({ scratch: "/s", home: "/s/home", prefix: "/s/prefix", tools: "/s/tools", tag: "next", port: 7791, kubeconfig: "/k", dockerConfig: "/real/.docker", inherit: {} });
+  assert.equal(env.DOCKER_CONFIG, "/real/.docker");
+  assert.equal(env.HOME, "/s/home");
+});
