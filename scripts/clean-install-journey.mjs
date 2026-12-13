@@ -12,8 +12,11 @@
 //   node scripts/clean-install-journey.mjs --skip-install --bin <dir holding wicked-crew>
 //   node scripts/clean-install-journey.mjs --url http://127.0.0.1:7741 --token-env MY_TOKEN_VAR --state-home <its state home>
 //
+// Known limits: only the direct child process is stopped (no process group); a reused --scratch dir is not checked for
+// freshness beyond its home/prefix/tmp; the install can still write to the ONE named context's cluster (that is its job).
+//
 // Isolation: the installer and daemon run with a WHITELISTED environment (no inherited CLAUDE_CONFIG_DIR, bus,
-// governance or estate overrides, no token variable) and a PATH holding only the scratch prefix, a scratch tools
+// governance or estate overrides, no token variable, a kubeconfig cut to the one --context, a scratch docker config) and a PATH holding only the scratch prefix, a scratch tools
 // dir of symlinks to the few tools the journey needs, and /usr/bin:/bin, so a wicked package already installed on
 // this machine is never discovered or upgraded. The installer may run `wicked-core cluster install` for the scratch
 // state home: that leaves a namespace in the cluster, so the report ends with the command that removes it.
@@ -24,9 +27,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_PORT = 7791;
@@ -64,7 +67,9 @@ export function parseArgs(argv) {
     let u;
     try { u = new URL(a.url); } catch { throw new Error("--url must be a URL"); }
     if (!["http:", "https:"].includes(u.protocol)) throw new Error("--url must be http or https");
-    if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && (u.port === "7701")) throw new Error("--url names port 7701, the real daemon's; pick another");
+    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+    if (a.tokenEnv !== null && u.protocol === "http:" && !loopback) throw new Error("--token-env over plain http is only allowed to a loopback host; use https");
+    if (loopback && (u.port === "7701")) throw new Error("--url names port 7701, the real daemon's; pick another");
   }
   if (!Number.isInteger(a.port) || a.port < 1 || a.port > 65535) throw new Error("--port must be 1-65535");
   if (a.port === 7701 && a.url === null) throw new Error("--port 7701 is the real daemon's port; pick another");
@@ -146,11 +151,14 @@ export function portTaken(port) {
   });
 }
 
+/** A daemon answers health with 200, or 401 when it wants a token; any other status is not it (a foreign listener). */
+export const upStatus = (status) => status === 200 || status === 401;
+
 /** Wait for the daemon to answer; give up early when its process has already exited. */
 async function waitHealthy(base, token, ms, exited) {
   const end = Date.now() + ms;
   while (Date.now() < end && !exited()) {
-    try { await getJson(base, "/api/v1/health", token); return true; } catch { /* not up yet */ }
+    try { if (upStatus((await getJson(base, "/api/v1/health", token)).status)) return true; } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 1000));
   }
   return false;
@@ -173,18 +181,19 @@ function linkTools(dir, pathVar, extraDirs) {
 
 /** The only environment the installer and daemon see: scratch HOME and prefix, no inherited wicked/Claude/bus
  *  overrides and no token. */
-export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, dockerConfig = null, inherit = process.env }) {
+export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, dockerConfig, dockerHost = null, bin = null, inherit = process.env }) {
   const env = {
     HOME: home, USERPROFILE: home, TMPDIR: join(scratch, "tmp"), CREW_PORT: String(port),
     npm_config_prefix: prefix, npm_config_cache: join(scratch, "npm-cache"), npm_config_tag: tag, npm_config_update_notifier: "false",
     KUBECONFIG: kubeconfig,
-    PATH: [join(prefix, "bin"), join(home, ".local", "bin"), tools, "/usr/bin", "/bin"].join(delimiter),
+    PATH: [...(bin ? [bin] : []), join(prefix, "bin"), join(home, ".local", "bin"), tools, "/usr/bin", "/bin"].join(delimiter),
   };
-  for (const k of ["LANG", "LC_ALL", "TERM", "DOCKER_HOST", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) if (inherit[k]) env[k] = inherit[k];
+  for (const k of ["LANG", "LC_ALL", "TERM", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) if (inherit[k]) env[k] = inherit[k];
   if (kubectl) env.WICKED_KUBECTL = kubectl;
-  // The container CLI finds its engine through its config dir (docker contexts); with a scratch HOME it would fall back to
-  // a socket nobody serves. Point it at the real config dir (read by the CLI only; nothing is written there by the journey).
-  if (dockerConfig) env.DOCKER_CONFIG = dockerConfig;
+  // The container CLI gets a scratch config dir (no operator contexts or credentials) and the engine's socket named
+  // explicitly, so it cannot reach whatever the operator's current docker context points at.
+  env.DOCKER_CONFIG = dockerConfig;
+  if (dockerHost) env.DOCKER_HOST = dockerHost;
   return env;
 }
 
@@ -217,10 +226,25 @@ export async function runJourney(args, deps = {}) {
     const r = real(d);
     if (!r.startsWith(`${real(scratch)}/`) || (realHome && real(realHome) === r)) { fail("scratch", `${d} resolves outside the scratch directory`, "use an empty scratch directory"); return { scratch, steps: out }; }
   }
-  const kubeconfig = process.env.KUBECONFIG ?? join(realHome, ".kube", "config");
   const toolsDir = join(scratch, "tools");
   const linked = linkTools(toolsDir, process.env.PATH ?? "", [join(realHome, ".rd", "bin")]);
-  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null, dockerConfig: process.env.DOCKER_CONFIG ?? (existsSync(join(realHome, ".docker")) ? join(realHome, ".docker") : null) });
+  // Nothing of the operator's cluster or container credentials reaches the installer: a kubeconfig minified to the ONE
+  // named context (the others, and the current-context, are unreachable) and a scratch docker config that names the
+  // engine socket explicitly. The install may write cluster-scoped objects, so it must only ever see --context.
+  const kubeDir = join(scratch, "kube");
+  const kubeconfig = join(kubeDir, "config");
+  const dockerDir = join(scratch, "docker-config");
+  mkdirSync(kubeDir, { recursive: true, mode: 0o700 });
+  mkdirSync(dockerDir, { recursive: true, mode: 0o700 });
+  const needsKube = !(args.url && !args.stateHome);
+  if (needsKube) {
+    const view = spawnSyncFn(linked.includes("kubectl") ? join(toolsDir, "kubectl") : "kubectl", ["config", "view", "--minify", "--flatten", "--context", args.context], { env: { HOME: realHome, PATH: `${toolsDir}${delimiter}/usr/bin:/bin`, ...(process.env.KUBECONFIG ? { KUBECONFIG: process.env.KUBECONFIG } : {}) }, encoding: "utf8", timeout: 30_000 });
+    if (view.status !== 0 || !view.stdout) { fail("kube", `context ${args.context} could not be read from your kubeconfig: ${(view.stderr ?? "").trim().split("\n")[0].slice(0, 160)}`, "pass --context <name of a context that exists>"); return { scratch, steps: out }; }
+    writeFileSync(kubeconfig, view.stdout, { mode: 0o600 });
+  }
+  const sock = join(realHome, ".rd", "docker.sock");
+  const dockerHost = process.env.DOCKER_HOST ?? (existsSync(sock) ? `unix://${sock}` : null);
+  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null, dockerConfig: dockerDir, dockerHost, bin: args.bin ? resolve(args.bin) : null });
   if (args.tokenEnv && !token) fail("token", `--token-env ${args.tokenEnv} names a variable that is not set`);
 
   const finish = async () => {
@@ -278,7 +302,7 @@ export async function runJourney(args, deps = {}) {
       const ns = daemonNamespace(home2);
       const k = spawnSyncFn(env.WICKED_KUBECTL ?? "kubectl", ["--context", args.context, "get", "namespace", ns], { env, encoding: "utf8", timeout: 30_000 });
       out.push(checkNamespace(ns, k.status, `${k.stderr ?? ""}`, `wicked-core cluster install --admin-context ${args.context} --home <the daemon's state home>`));
-      if (!args.url && k.status === 0) out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} and its cluster-scoped objects stay in the cluster. Remove exactly them with: ${cleanupCommands(ns, args.context)}`));
+      if (!args.url) out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} and its cluster-scoped objects stay in the cluster. Remove exactly them with: ${cleanupCommands(ns, args.context)}`));
     }
   } catch (e) {
     fail("journey", `unexpected error: ${e?.message ?? e}`);

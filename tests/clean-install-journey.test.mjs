@@ -30,7 +30,7 @@ const ROUTES = {
   "/api/v1/roster": { body: { roster: [{ key: "claude", signed_in: false }, { key: "codex", signed_in: false }] } },
   "/api/v1/system": { body: row("ok", "ready (context rancher-desktop): 0 run namespaces") },
 };
-const sync = (rc, err = "") => () => ({ status: rc, stderr: err });
+const sync = (rc, err = "") => (cmd, a) => (a?.[0] === "config" ? { status: 0, stdout: "apiVersion: v1\n", stderr: "" } : { status: rc, stderr: err, stdout: "" });
 const dirs = [];
 const scratchDir = () => { const d = mkdtempSync(join(tmpdir(), "cij-")); dirs.push(d); return d; };
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -105,7 +105,7 @@ test("a bearer token comes from the named variable, is sent as a header, and is 
 test("install failure stops the journey; the install runs with the scratch HOME and prefix, not the real ones", async () => {
   let call = null;
   const args = J.parseArgs(["--tag", "next", "--scratch", scratchDir()]);
-  const r = await J.runJourney(args, { ...quiet, spawnSync: (cmd, a, o) => { call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
+  const r = await J.runJourney(args, { ...quiet, spawnSync: (cmd, a, o) => { if (a[0] === "config") return { status: 0, stdout: "apiVersion: v1\n" }; call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
   assert.deepEqual(r.steps.map((s) => `${s.step}:${s.status}`), ["install:fail"]);
   assert.deepEqual(call.a, ["-y", "wicked-installer@latest", "install", "wicked-crew"]);
   assert.equal(call.o.env.npm_config_tag, "next");
@@ -122,7 +122,7 @@ test("with --state-home a healthy daemon passes the namespace step, and kubectl 
   const d = await daemon(ROUTES);
   let asked = null;
   try {
-    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { ...quiet, spawnSync: (c, a) => { asked = a; return { status: 0, stderr: "" }; } });
+    const r = await J.runJourney(base(d.url, ["--state-home", "/nonexistent/h"]), { ...quiet, spawnSync: (c, a) => { if (a[0] === "config") return { status: 0, stdout: "apiVersion: v1\n" }; asked = a; return { status: 0, stderr: "" }; } });
     assert.equal(byStep(r, "namespace").status, "pass");
     assert.deepEqual(asked.slice(0, 4), ["--context", "rancher-desktop", "get", "namespace"]);
     assert.equal(asked[4], "wicked-sys-wd917edb8c7ab");
@@ -208,4 +208,58 @@ test("the cleanup line is plain kubectl for exactly this daemon's hash", () => {
   const c = J.cleanupCommands("wicked-sys-w290c92e33ccf", "rancher-desktop");
   assert.match(c, /kubectl --context rancher-desktop delete namespace wicked-sys-w290c92e33ccf;/);
   assert.match(c, /grep w290c92e33ccf \| xargs kubectl --context rancher-desktop delete$/);
+});
+
+// ── fold of R-B r1 (isolation) ──
+const kubeStub = (current = "other-cluster") => (cmd, a) => {
+  // a fake kubectl: `config view --minify --flatten --context X` answers a one-context file; `get namespace` answers present
+  if (a[0] === "config") return a.includes("--minify") && a.includes("--flatten") && a.includes("--context") ? { status: 0, stdout: `apiVersion: v1\ncurrent-context: ${a[a.indexOf("--context") + 1]}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "x" };
+  return { status: 0, stdout: "", stderr: "" };
+};
+
+test("the child never sees the operator's real kubeconfig or docker config: a minified scratch kubeconfig targets the named context", async () => {
+  let installEnv = null;
+  const calls = [];
+  const sp = (cmd, a, o) => { calls.push([cmd, a]); if (cmd === "npx") { installEnv = o.env; return { status: 1, stderr: "stop here\n" }; } return kubeStub()(cmd, a, o); };
+  process.env.KUBECONFIG = "/real/operator/kubeconfig";
+  process.env.DOCKER_CONFIG = "/real/operator/.docker";
+  try {
+    const args = J.parseArgs(["--scratch", scratchDir(), "--context", "rancher-desktop"]);
+    await J.runJourney(args, { ...quiet, spawnSync: sp });
+    assert.ok(installEnv.KUBECONFIG.startsWith(args.scratch), installEnv.KUBECONFIG);
+    assert.ok(installEnv.DOCKER_CONFIG.startsWith(args.scratch), installEnv.DOCKER_CONFIG);
+    assert.notEqual(installEnv.KUBECONFIG, "/real/operator/kubeconfig");
+    const view = calls.find(([, a]) => a[0] === "config");
+    assert.deepEqual(view[1].slice(0, 6), ["config", "view", "--minify", "--flatten", "--context", "rancher-desktop"]);
+    assert.ok(!JSON.stringify(installEnv).includes("/real/operator"), "no real operator path in the child env");
+  } finally { delete process.env.KUBECONFIG; delete process.env.DOCKER_CONFIG; }
+});
+
+test("a context that is not in the kubeconfig fails the kube step and nothing is installed", async () => {
+  let installed = false;
+  const sp = (cmd, a) => { if (cmd === "npx") { installed = true; return { status: 0 }; } return { status: 1, stdout: "", stderr: 'error: context "nope" does not exist' }; };
+  const r = await J.runJourney(J.parseArgs(["--scratch", scratchDir(), "--context", "nope"]), { ...quiet, spawnSync: sp });
+  assert.equal(byStep(r, "kube").status, "fail");
+  assert.equal(installed, false);
+});
+
+test("--bin is put first on the child PATH", async () => {
+  let env = null;
+  const sp = (cmd, a, o) => { if (cmd === "npx") { env = o.env; return { status: 1, stderr: "" }; } return kubeStub()(cmd, a, o); };
+  await J.runJourney(J.parseArgs(["--scratch", scratchDir(), "--bin", "/opt/crew/bin"]), { ...quiet, spawnSync: sp });
+  assert.equal(env.PATH.split(":")[0], "/opt/crew/bin");
+});
+
+test("a bearer token is never sent over plain http to a non-loopback host", () => {
+  assert.throws(() => J.parseArgs(["--url", "http://daemon.example:7741", "--token-env", "T"]), /https|loopback/);
+  assert.doesNotThrow(() => J.parseArgs(["--url", "https://daemon.example", "--token-env", "T"]));
+  assert.doesNotThrow(() => J.parseArgs(["--url", "http://127.0.0.1:7741", "--token-env", "T"]));
+  assert.throws(() => J.parseArgs(["--url", "http://0.0.0.0:7741", "--token-env", "T"]), /https|loopback/);
+});
+
+test("the daemon counts as up only on a 200 or 401 answer, never a foreign listener's 500", () => {
+  assert.equal(J.upStatus(200), true);
+  assert.equal(J.upStatus(401), true);
+  assert.equal(J.upStatus(500), false);
+  assert.equal(J.upStatus(404), false);
 });
