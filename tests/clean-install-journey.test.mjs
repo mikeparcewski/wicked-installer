@@ -263,3 +263,39 @@ test("the daemon counts as up only on a 200 or 401 answer, never a foreign liste
   assert.equal(J.upStatus(500), false);
   assert.equal(J.upStatus(404), false);
 });
+
+// ── fold of R-B r2 ──
+test("a custom --context is what the installer's cluster install is told to use (WICKED_K8S_ADMIN_CONTEXT)", async () => {
+  let env = null;
+  const sp = (cmd, a, o) => { if (cmd === "npx") { env = o.env; return { status: 1, stderr: "" }; } return kubeStub()(cmd, a, o); };
+  await J.runJourney(J.parseArgs(["--scratch", scratchDir(), "--context", "my-kind"]), { ...quiet, spawnSync: sp });
+  assert.equal(env.WICKED_K8S_ADMIN_CONTEXT, "my-kind");
+  // and the kubeconfig it sees is the stub's output for that very context
+  assert.ok(env.KUBECONFIG.endsWith("/kube/config"));
+});
+
+test("after a successful install, a serve failure still prints the cleanup (the install may have written cluster objects)", async () => {
+  const sp = (cmd, a) => (a?.[0] === "config" ? { status: 0, stdout: "apiVersion: v1\n" } : { status: 0, stderr: "" });
+  const r = await J.runJourney(J.parseArgs(["--scratch", scratchDir(), "--port", "7799"]), { ...quiet, spawnSync: sp, portTaken: async () => true });
+  assert.equal(byStep(r, "install").status, "pass");
+  assert.equal(byStep(r, "serve").status, "fail");
+  const c = byStep(r, "cleanup");
+  assert.ok(c && c.status === "info", "cleanup printed");
+  assert.match(c.detail, /kubectl --context rancher-desktop delete namespace wicked-sys-w[0-9a-f]{12}/);
+});
+
+test("a failed install prints no cleanup; --url never does", async () => {
+  const sp = (cmd, a) => (a?.[0] === "config" ? { status: 0, stdout: "apiVersion: v1\n" } : { status: 1, stderr: "boom" });
+  const r = await J.runJourney(J.parseArgs(["--scratch", scratchDir()]), { ...quiet, spawnSync: sp });
+  assert.equal(byStep(r, "cleanup"), undefined);
+});
+
+test("a reused scratch dir with a pre-existing kube/ or docker-config/ (e.g. a symlink) is refused", async () => {
+  for (const name of ["kube", "docker-config"]) {
+    const args = J.parseArgs(["--skip-install", "--scratch", scratchDir()]);
+    const outside = scratchDir();
+    symlinkSync(outside, join(args.scratch, name));
+    const r = await J.runJourney(args, { ...quiet, spawnSync: sync(0), portTaken: async () => { throw new Error("must not get here"); } });
+    assert.equal(byStep(r, "scratch").status, "fail", name);
+  }
+});

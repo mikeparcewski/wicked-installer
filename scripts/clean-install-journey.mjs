@@ -27,7 +27,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,7 +181,7 @@ function linkTools(dir, pathVar, extraDirs) {
 
 /** The only environment the installer and daemon see: scratch HOME and prefix, no inherited wicked/Claude/bus
  *  overrides and no token. */
-export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, dockerConfig, dockerHost = null, bin = null, inherit = process.env }) {
+export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, kubectl, dockerConfig, dockerHost = null, bin = null, context = null, inherit = process.env }) {
   const env = {
     HOME: home, USERPROFILE: home, TMPDIR: join(scratch, "tmp"), CREW_PORT: String(port),
     npm_config_prefix: prefix, npm_config_cache: join(scratch, "npm-cache"), npm_config_tag: tag, npm_config_update_notifier: "false",
@@ -190,6 +190,8 @@ export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, 
   };
   for (const k of ["LANG", "LC_ALL", "TERM", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) if (inherit[k]) env[k] = inherit[k];
   if (kubectl) env.WICKED_KUBECTL = kubectl;
+  // The installer's cluster install must target the context the minified kubeconfig actually holds.
+  if (context) env.WICKED_K8S_ADMIN_CONTEXT = context;
   // The container CLI gets a scratch config dir (no operator contexts or credentials) and the engine's socket named
   // explicitly, so it cannot reach whatever the operator's current docker context points at.
   env.DOCKER_CONFIG = dockerConfig;
@@ -214,6 +216,14 @@ export async function runJourney(args, deps = {}) {
   const fail = (step, detail, hint = null) => out.push(result(step, "fail", hide(detail), hint && hide(hint)));
   let child = null;
   let exited = false;
+  let installOk = false;
+  let cleanupShown = false;
+  const showCleanup = () => {
+    if (cleanupShown || args.url || !installOk) return;
+    cleanupShown = true;
+    const ns = daemonNamespace(stateHome);
+    out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} and its cluster-scoped objects may stay in the cluster (the install may have created them). Remove exactly them with: ${cleanupCommands(ns, args.context)}`));
+  };
   let keep = args.keep;
   const logFile = join(scratch, "serve.log");
 
@@ -234,6 +244,13 @@ export async function runJourney(args, deps = {}) {
   const kubeDir = join(scratch, "kube");
   const kubeconfig = join(kubeDir, "config");
   const dockerDir = join(scratch, "docker-config");
+  // A reused scratch dir must not hand us a pre-made kube/ or docker-config/ (a symlink there would send the kubeconfig
+  // we write, or the docker config the child reads, somewhere else).
+  for (const d of [kubeDir, dockerDir]) {
+    let present = true;
+    try { lstatSync(d); } catch { present = false; }
+    if (present) { fail("scratch", `${d} already exists; use an empty scratch directory`, "pass a fresh --scratch, or none"); return { scratch, steps: out }; }
+  }
   mkdirSync(kubeDir, { recursive: true, mode: 0o700 });
   mkdirSync(dockerDir, { recursive: true, mode: 0o700 });
   const needsKube = !(args.url && !args.stateHome);
@@ -244,7 +261,7 @@ export async function runJourney(args, deps = {}) {
   }
   const sock = join(realHome, ".rd", "docker.sock");
   const dockerHost = process.env.DOCKER_HOST ?? (existsSync(sock) ? `unix://${sock}` : null);
-  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null, dockerConfig: dockerDir, dockerHost, bin: args.bin ? resolve(args.bin) : null });
+  const env = childEnv({ scratch, home, prefix, tools: toolsDir, tag: args.tag, port: args.port, kubeconfig, kubectl: linked.includes("kubectl") ? join(toolsDir, "kubectl") : null, dockerConfig: dockerDir, dockerHost, bin: args.bin ? resolve(args.bin) : null, context: args.context });
   if (args.tokenEnv && !token) fail("token", `--token-env ${args.tokenEnv} names a variable that is not set`);
 
   const finish = async () => {
@@ -263,6 +280,7 @@ export async function runJourney(args, deps = {}) {
     if (args.skipInstall || args.url) out.push(result("install", "skip", args.url ? "using the daemon at --url" : "--skip-install"));
     else {
       const r = spawnSyncFn("npx", ["-y", `wicked-installer@${args.installerTag}`, "install", "wicked-crew"], { env, encoding: "utf8", timeout: 600_000 });
+      if (r.status === 0) installOk = true;
       if (r.status === 0) out.push(result("install", "pass", `wicked-installer@${args.installerTag} install wicked-crew (packages at tag ${args.tag})`));
       else { keep = true; fail("install", `installer exited ${r.status}: ${(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 160)}`, `scratch kept at ${scratch}`); }
     }
@@ -302,12 +320,13 @@ export async function runJourney(args, deps = {}) {
       const ns = daemonNamespace(home2);
       const k = spawnSyncFn(env.WICKED_KUBECTL ?? "kubectl", ["--context", args.context, "get", "namespace", ns], { env, encoding: "utf8", timeout: 30_000 });
       out.push(checkNamespace(ns, k.status, `${k.stderr ?? ""}`, `wicked-core cluster install --admin-context ${args.context} --home <the daemon's state home>`));
-      if (!args.url) out.push(result("cleanup", "info", `the scratch daemon's namespace ${ns} and its cluster-scoped objects stay in the cluster. Remove exactly them with: ${cleanupCommands(ns, args.context)}`));
+      showCleanup();
     }
   } catch (e) {
     fail("journey", `unexpected error: ${e?.message ?? e}`);
   } finally {
     if (!deps.noSignals) for (const sig of ["SIGINT", "SIGTERM"]) process.removeListener(sig, onSignal);
+    showCleanup();
     await finish();
   }
   return { scratch, steps: out };
