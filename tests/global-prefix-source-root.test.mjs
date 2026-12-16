@@ -1,5 +1,6 @@
-// installer#128: with installer and garden side by side in one npm global node_modules, the Pi, OpenCode and
-// Antigravity scripts must find the garden source root by default and copy its skills (no WICKED_SOURCE_ROOT).
+// installer#128: with installer and its sibling package in one npm global node_modules, every host script (Pi, OpenCode,
+// Antigravity, Codex, Claude) must find the source root by default and copy its skills, never a nested node_modules.
+// Needs dist/: run `npm run build` first (like every test that spawns a host script; CI builds before npm test).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
