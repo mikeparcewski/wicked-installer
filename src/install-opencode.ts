@@ -581,9 +581,11 @@ function stageProduct(product: Product, options: Options): PackageSource | undef
   }
 }
 
-function shouldCopy(src: string): boolean {
+// Judge only the part of the path BELOW the tree being copied: a global npm install puts the
+// whole source root under a node_modules directory, which must not veto the copy (#128).
+function shouldCopy(src: string, root: string): boolean {
   if (basename(src) === ".DS_Store") return false;
-  const parts = src.split(/[\\/]/);
+  const parts = relative(root, src).split(/[\\/]/);
   return !parts.some((part) => COPY_SKIP_SEGMENTS.has(part));
 }
 
@@ -596,7 +598,7 @@ function copyTree(src: string, dest: string, options: Options): void {
   cpSync(src, dest, {
     recursive: true,
     force: true,
-    filter: shouldCopy,
+    filter: (p) => shouldCopy(p, src),
   });
 }
 
@@ -740,8 +742,8 @@ function installOpencodePlugin(product: Product, root: string, options: Options)
   for (const entry of readdirSync(srcHooksDir, { withFileTypes: true })) {
     if (entry.name === "opencode-plugin.ts") continue;
     const from = join(srcHooksDir, entry.name);
-    if (!shouldCopy(from)) continue;
-    cpSync(from, join(hooksDest, entry.name), { recursive: true, force: true, filter: shouldCopy });
+    if (!shouldCopy(from, srcHooksDir)) continue;
+    cpSync(from, join(hooksDest, entry.name), { recursive: true, force: true, filter: (p) => shouldCopy(p, srcHooksDir) });
   }
   keptSkills.wroteAsset(product.id, options.opencodeHome, pluginDest, false);
   keptSkills.wroteAsset(product.id, options.opencodeHome, hooksDest, false);
