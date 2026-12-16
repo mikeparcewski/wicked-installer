@@ -1235,9 +1235,10 @@ function stageProduct(product: Product, options: Options): PackageSource | undef
   }
 }
 
-function shouldCopy(src: string): boolean {
+// Judge only the path below the tree being copied (a global npm install puts the source root under node_modules, #128).
+function shouldCopy(src: string, root: string): boolean {
   if (basename(src) === ".DS_Store") return false;
-  const parts = src.split(/[\\/]/);
+  const parts = relative(root, src).split(/[\\/]/);
   return !parts.some((part) => COPY_SKIP_SEGMENTS.has(part));
 }
 
@@ -1250,7 +1251,7 @@ function copyTree(src: string, dest: string, options: Options): void {
   cpSync(src, dest, {
     recursive: true,
     force: true,
-    filter: shouldCopy,
+    filter: (p) => shouldCopy(p, src),
   });
 }
 
