@@ -1166,9 +1166,10 @@ function readStagedVersion(root: string): { version?: string; refused?: string }
 // Copy helpers (§6/§7)
 // ---------------------------------------------------------------------------
 
-function shouldCopy(src: string): boolean {
+// Judge only the path below the tree being copied (a global npm install puts the source root under node_modules, #128).
+function shouldCopy(src: string, root: string): boolean {
   if (basename(src) === ".DS_Store") return false;
-  const parts = src.split(/[\\/]/);
+  const parts = relative(root, src).split(/[\\/]/);
   return !parts.some((part) => COPY_SKIP_SEGMENTS.has(part));
 }
 
@@ -1191,7 +1192,7 @@ function copyTree(root: string, src: string, dest: string, options: Options): { 
   else if (parent.kind !== "dir") throw new UnsafePathError(dirname(dest), "not a directory");
 
   const copyEntry = (from: string, to: string): void => {
-    if (!shouldCopy(from)) return;
+    if (!shouldCopy(from, src)) return;
     const st = lstatSync(from);
     if (st.isSymbolicLink()) {
       skippedLinks.push(from);
