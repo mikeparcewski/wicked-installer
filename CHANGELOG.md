@@ -5,9 +5,23 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.9] - 2026-12-17
+
+Includes #125, #126, #127, #129 (addressing #128) and the cross-spawn lockfile bump #124. Published to npm `latest`.
+
 ### Added
 
 - `scripts/clean-install-journey.mjs`: the automated clean-install journey. It installs wicked-crew (`--tag next` or `latest`) into a scratch home and prefix (whitelisted environment, scratch-only PATH), starts the daemon on a scratch port, and reports PASS/FAIL/SKIP per step: install, serve, health, roster, cluster, and the daemon's own namespace. It never signs a seat in and never touches the real home or port 7701. Refs #86.
+
+### Fixed
+
+- Host scripts copy from a global `node_modules` source root (#129, addressing #128).
+- The garden installation is guarded when the registry lookup fails (#125).
+- The Antigravity installer uses the Windows npm shim (#127).
+
+### Changed
+
+- Lockfile: `cross-spawn` 7.0.6 to 7.1.2 (#124).
 
 ## [0.11.8] - 2026-12-06
 
