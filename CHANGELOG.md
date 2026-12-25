@@ -5,6 +5,10 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, and the folder to delete. It said "not installed" before. The copy is not deleted, because nothing records who wrote it (#131).
+
 ## [0.11.9] - 2026-12-17
 
 Includes #125, #126, #127, #129 (addressing #128) and the cross-spawn lockfile bump #124. Published to npm `latest`.

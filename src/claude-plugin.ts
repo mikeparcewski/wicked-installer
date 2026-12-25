@@ -1087,7 +1087,12 @@ export function unregisterClaudePlugin(
     try {
       const reg = readRegistration(dir, spec);
       if (reg.errors.length) throw new Error(reg.errors.join("; "));
-      if (!reg.installed.length) return report;
+      // Nothing records who wrote a bare copy, so it is named, never deleted (installer#131).
+      if (reg.bareCopy) report.notes.push(`a bare copy is left at ${reg.bareCopy.path}; Claude Code does not load it. Delete that folder to remove it`);
+      if (!reg.installed.length) {
+        if (reg.bareCopy) report.message = `${spec.productId}: not registered with Claude Code (${dir}), but a bare copy is left`;
+        return report;
+      }
       const args = ["plugin", "uninstall", spec.pluginId];
       const command = `claude ${args.join(" ")}`;
       report.notes.push(`Marketplace left in place; remove manually with: claude plugin marketplace remove ${spec.marketplaceName}`);
