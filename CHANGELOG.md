@@ -7,8 +7,8 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Fixed
 
-- `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, and the folder to delete. It said "not installed" before. The copy is not deleted, because nothing records who wrote it (#131).
-- On Windows, the retry command after a failed skills step lists its arguments when a path holds `%` or `!`. cmd.exe would have changed that path in a pasted line (#96).
+- `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, when it is in a config folder that `uninstall` checks: `--claude-home`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. It said "not installed" before. The copy is not deleted, because the installer cannot tell who put it there (#131).
+- On Windows, the advice after a failed skills step lists the arguments of the retry, and prints no line to paste, when one of them holds `%` or `!`. cmd.exe could have changed the path in such a line: `%NAME%` when that variable is set, `!NAME!` when delayed expansion is on (#96).
 
 ## [0.11.9] - 2026-12-17
 

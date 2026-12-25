@@ -1088,7 +1088,7 @@ export function unregisterClaudePlugin(
       const reg = readRegistration(dir, spec);
       if (reg.errors.length) throw new Error(reg.errors.join("; "));
       // Nothing records who wrote a bare copy, so it is named, never deleted (installer#131).
-      if (reg.bareCopy) report.notes.push(`a bare copy is left at ${reg.bareCopy.path}; Claude Code does not load it. Delete that folder to remove it`);
+      if (reg.bareCopy) report.notes.push(`a bare copy is left at ${reg.bareCopy.path}; Claude Code does not load it. The installer cannot tell who put it there; delete that folder to remove it`);
       if (!reg.installed.length) {
         if (reg.bareCopy) report.message = `${spec.productId}: not registered with Claude Code (${dir}), but a bare copy is left`;
         return report;

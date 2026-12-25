@@ -264,7 +264,7 @@ test("central uninstall: a bare plugin copy is named and left in place, never re
     const [report] = json(first).hosts[0].reports;
     assert.match(report.message, /not registered with Claude Code .*, but a bare copy is left$/);
     assert.deepEqual(report.removed, []);
-    assert.deepEqual(report.notes, [`a bare copy is left at ${copy}; Claude Code does not load it. Delete that folder to remove it`]);
+    assert.deepEqual(report.notes, [`a bare copy is left at ${copy}; Claude Code does not load it. The installer cannot tell who put it there; delete that folder to remove it`]);
     const human = run(w, "central", args);
     assert.ok(human.stdout.includes(`a bare copy is left at ${copy}`), human.out);
     assert.ok(existsSync(join(copy, ".claude-plugin", "plugin.json")), "the copy is not deleted");

@@ -230,13 +230,14 @@ export function shellQuote(arg: string, platform: NodeJS.Platform = process.plat
 }
 
 /**
- * The command that repeats a host script, as a warning names it. cmd.exe expands `%NAME%` (and `!NAME!`) inside double
- * quotes too, with no escape there, so an argument that holds one has no line to paste: the arguments are listed instead
+ * The command that repeats a host script, as a warning names it. cmd.exe expands `%NAME%` of a set
+ * variable inside double quotes too (and `!NAME!` with delayed expansion on), with no escape there, so an argument that
+ * holds `%` or `!` gets no line to paste: the arguments are listed instead
  * (installer#96; `renderClaudeCommand` does the same).
  */
 export function retryCommand(args: string[], platform: NodeJS.Platform = process.platform): string {
   if (platform === "win32" && args.some((a) => /[%!]/.test(a))) {
-    return `node with the arguments ${JSON.stringify(args)} (not shown as a cmd.exe line: % or ! would be expanded by the shell)`;
+    return `node with the arguments ${JSON.stringify(args)} (not shown as a line to paste: cmd.exe could change the % or ! in it)`;
   }
   return `\`node ${args.map((a) => shellQuote(a, platform)).join(" ")}\``;
 }
