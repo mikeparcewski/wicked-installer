@@ -229,6 +229,19 @@ export function shellQuote(arg: string, platform: NodeJS.Platform = process.plat
   return platform === "win32" ? `"${arg.replace(/"/g, '""')}"` : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * The command that repeats a host script, as a warning names it. cmd.exe expands `%NAME%` of a set
+ * variable inside double quotes too (and `!NAME!` with delayed expansion on), with no escape there, so an argument that
+ * holds `%` or `!` gets no line to paste: the arguments are listed instead
+ * (installer#96; `renderClaudeCommand` does the same).
+ */
+export function retryCommand(args: string[], platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32" && args.some((a) => /[%!]/.test(a))) {
+    return `node with the arguments ${JSON.stringify(args)} (not shown as a line to paste: cmd.exe could change the % or ! in it)`;
+  }
+  return `\`node ${args.map((a) => shellQuote(a, platform)).join(" ")}\``;
+}
+
 /** A host script's arguments (after `node`), shared by the run and the retry line a person is shown. */
 export function cliScriptArgs(cli: Pick<CliOption, "cli" | "scriptPath">, productIds: string[], flags: Pick<DispatchFlags, "dryRun" | "force" | "sourceRoot" | "claudeHomes">, skipBinaries: boolean, pluginPackages = false): string[] {
   const args = [cli.scriptPath, ...productIds, "--json"];
@@ -451,14 +464,14 @@ export function hostSkillsStep(
         : undefined);
       // A skill the script left alone (a same-named dir it does not own) is named even when others were copied.
       const leftAlone = mine.flatMap((e) => e.actions ?? []).filter((a) => a.kind === "collision-skipped" && a.result !== "ok");
-      const retry = cliScriptArgs(host, ids, { ...flags, dryRun: false }, true).map((a) => shellQuote(a, deps.platform)).join(" ");
+      const retry = retryCommand(cliScriptArgs(host, ids, { ...flags, dryRun: false }, true), deps.platform);
       if (why === undefined && leftAlone.length === 0) {
         lines.push(`${names} skills added to ${host.displayName}`);
       } else if (why === undefined) {
         const which = leftAlone.map((a) => `${a.target ?? "?"} (${a.detail ?? a.result ?? "skipped"})`).join("; ");
-        lines.push(`warning: ${names} skills were added to ${host.displayName}, but ${leftAlone.length} ${leftAlone.length === 1 ? "was" : "were"} left alone: ${which}; then run \`node ${retry}\``);
+        lines.push(`warning: ${names} skills were added to ${host.displayName}, but ${leftAlone.length} ${leftAlone.length === 1 ? "was" : "were"} left alone: ${which}; then run ${retry}`);
       } else {
-        lines.push(`warning: ${names} skills were not added to ${host.displayName} (${why}); run \`node ${retry}\``);
+        lines.push(`warning: ${names} skills were not added to ${host.displayName} (${why}); run ${retry}`);
       }
       // installer#87 (DES B): a same-named skill dir the installer did not write was moved aside, never lost: say where.
       for (const a of mine.flatMap((e) => e.actions ?? []).filter((x) => x.kind === "collision-moved")) {
