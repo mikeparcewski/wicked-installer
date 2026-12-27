@@ -2,7 +2,13 @@
 
 **Contract v1 (frozen) + v1.1 extensions (opt-in)**
 
-**Status:** v1 is the shipped, de-facto convention. **`src/install-codex.ts` is the SINGLE normative reference implementation** — the one file you read to see the v1 install flow, flag surface, staging, skills handling, marker, and report envelope in working code. v1.1 is a set of additive, opt-in extensions specified normatively **by this document plus the JSON schemas in `schemas/`** (not by any script): MCP wiring, verbs (`status`/`uninstall`), install-marker v2, hooks wiring, convergence, and central-picker integration. codex is a v1 script (it does not implement v1.1); the v1.1 behavior is fully specified in prose + schema here, so you never need to read a v1.1 implementation to build one.
+For setup, see [Installer commands and host setup](docs/cli.md).
+For the central installer, see [how it chooses dependencies and checks readiness](docs/architecture.md#read-a-plan).
+The host script contract below applies to per-CLI integrations. A direct
+[product install](src/index.ts#L890) can use the central acquisition path.
+For examples of tested behavior, see [Coverage and limits](docs/whats-tested.md).
+
+**Status:** v1 is the shipped, de-facto convention. **`src/install-codex.ts` is the SINGLE normative reference implementation** — the one file you read to see the v1 install flow, flag surface, staging, skills handling, marker, and report envelope in working code. v1.1 is a set of additive, opt-in extensions specified normatively **by this document plus the JSON schemas in `schemas/`** (not by any script): MCP wiring, verbs (`status`/`uninstall`), install-marker v2, hooks wiring, convergence, and central-picker integration. Use this document and the schemas for the v1.1 contract. Check the implementation for individual verbs. For example, the Codex script handles [uninstall](src/install-codex.ts#L2467) and directs [status](src/install-codex.ts#L2471) to the central installer.
 
 **Every other `install-<cli>.ts` is OWNED and MAINTAINED by its CLI team and MAY diverge from this contract — none of them is normative.** In particular, `src/install-antigravity.ts` (the Gemini family) makes its own choices — its home (`~/.gemini`), its overrides, its spawn handling. Those choices belong to the antigravity team and are **explicitly NOT specified or required by this contract**; do not treat that file's internals as a spec, and do not open it to build your own script. `src/install-claude.ts` is the first v1.1 implementation and is likewise team-owned; the normative v1.1 behavior lives in this document and the schemas, not in that file.
 
@@ -157,7 +163,7 @@ Load `registry.json`, require `products` to be an array (else `invalid registry:
 ```
 
 **Selection & dependency resolution** (exactly the codex reference's `resolveProducts`):
-1. Requested set = explicit ids, or (with `--all`) every product `isInstallable` accepts — not `design`, not `retired`. The predicate lives in `src/types.ts` and every script imports it (§15); no script spells its own status filter (EXP-02: three copies that filtered only `design` made `--all` acquire the retired wicked-testing and wicked-brain). Explicitly naming a design-status product IS allowed (deliberate escape hatch; such products carry `manual` install type, which just prints instructions).
+1. The requested set contains the explicit IDs or, with `--all`, every product that `isInstallable` accepts. That predicate in `src/types.ts` excludes products marked `design` or `retired`. All scripts import it (§15) so their filters agree (EXP-02). You may explicitly name a design product to print its manual installation instructions.
 2. Unknown id → error `unknown product: <id>`, exit 1. A **retired** id — named, or reached through `requires` — is refused with `retiredRefusal`'s message (`<id> is retired and is not installed[ (required by <dependent>)]. <where its capabilities went>. Successors: <ids>.`), exit 1, before anything is acquired. The central `install <ids>` path refuses the same way.
 3. Expand `requires` recursively, depth-first, deduplicating with a seen-set (mark seen BEFORE recursing — cycle-safe). Prerequisites are ordered BEFORE dependents.
 
@@ -170,21 +176,26 @@ Load `registry.json`, require `products` to be an array (else `invalid registry:
 Product entries MAY carry an optional block; each key is a server name, each value the standard MCP stdio launch spec:
 
 ```json
-"mcp": {
-  "wicked-estate": {
-    "command": "wicked-estate-mcp",
-    "args": [],
-    "env": {
-      "WICKED_ESTATE_DB":    "~/.wicked-estate/graph.db",
-      "WICKED_MEMORY_DB":    "~/.wicked/memory.db",
-      "WICKED_KNOWLEDGE_DB": "~/.wicked/knowledge.db",
-      "WICKED_XEDGE_DB":     "~/.wicked/xedge.db"
+{
+  "mcp": {
+    "wicked-estate": {
+      "command": "wicked-estate-mcp",
+      "args": [],
+      "env": {
+        "WICKED_ESTATE_DB": "~/.wicked-estate/graph.db",
+        "WICKED_MEMORY_DB": "~/.wicked/memory.db",
+        "WICKED_KNOWLEDGE_DB": "~/.wicked/knowledge.db",
+        "WICKED_XEDGE_DB": "~/.wicked/xedge.db"
+      }
     }
   }
 }
 ```
 
-This exact entry ships on `wicked-estate` (currently the only product with an `mcp` block). All four DBs are pinned explicitly so the store-path collision panic in `wicked-estate-mcp` can never trigger, and the graph DB stops being cwd-relative — MCP hosts launch servers with unpredictable cwd. `WICKED_ESTATE_DB` is the home-anchored form of the binary's own default (`.wicked-estate/graph.db`, cwd-relative) — see Appendix A, J-7.
+This excerpt matches the [Estate registry entry](registry.json#L5).
+Using four explicit paths keeps these stores distinct when an MCP host
+starts the server from another directory. Check the effective home
+directory and any local overrides before reusing an existing setup.
 
 Expansion semantics at wire time: leading `~/` or `~\` in `command` and every `env` value expands per §1.1. No other token expansion; `${...}` passes through untouched. `command` stays a bare name (PATH-resolved by the CLI host); the script verifies it resolves and, when it doesn't, warns with the `~/.cargo/bin` / `%USERPROFILE%\.cargo\bin` PATH hint.
 
@@ -200,7 +211,7 @@ Runs first, per product, unless `--skip-binaries` (which replaces the whole step
 |---|---|
 | `npm-global` | `npm install -g <install.package>`. Missing `package` → error. |
 | `cargo` | **With an `install.release` block** (`{githubRepo, binaries[], assetPrefix?, checksums?}`, wicked-estate): the release's prebuilt archive for the platform's Rust target triple, sha256-verified against the release's checksum file (default `SHA256SUMS`), every listed binary installed into `~/.local/bin` — through the shared `src/release-binary.ts` (node builtins only, imported like `./types.js`); a download, API or checksum failure fails the product with the reason and installs nothing; `cargo install` below runs only when the release has no archive for the platform. **Otherwise / that fallback:** `cargo install <install.crates[] ?? install.crate ?? install.package>` — `install.crates` (array) wins when present and installs every listed crate in ONE invocation (a multi-crate product like wicked-estate + wicked-estate-mcp is broken if only one lands); `install.crate` still names the primary/MCP binary for registration. Detection and uninstall follow the same precedence: with `install.crates`, EVERY crate's own binary must resolve (each wicked-* crate's `[[bin]]` is named exactly like the crate — no `-mcp`-strip fallback, so a partial install reads not-installed and a re-run repairs it) and uninstall removes every listed crate; single-crate products keep keying on `install.crate` (with the historical differently-named-binary fallback in detection). Pinning: `--version <install.version>` for a single crate; `name@version` per crate when several. `cargo` not on PATH → error naming why cargo was needed and the fix: install Rust from https://rustup.rs, then `cargo install <crates>`. |
-| `github-binary` | Fetch `https://api.github.com/repos/<githubRepo>/releases/latest` (via `node -e` + `fetch` — no curl/wget dependency); pick the first asset matching `install.assetPattern` (regex) or default `new RegExp(\`${os}.*${cpu}|${cpu}.*${os}\`, "i")` with `os ∈ {darwin,linux,windows}`, `cpu ∈ {x86_64,aarch64}`, skipping `.sha256`. Download to a temp dir; extract (`unzip -o` for `.zip` on non-Windows, `tar -xf` otherwise — Win10+ bsdtar handles zips); locate via `findBinary` (prefer `<productId>`, `<productId>-mcp`, `<productId>*`; skip doc/text extensions). Install dir: `~/.local/bin/<productId>` + `chmod 0o755` on unix; **`%LOCALAPPDATA%\wicked\bin\<productId>.exe`, no chmod, PATH-hint note on Windows** (gate on `process.platform`). No current registry product uses this type; the Windows mapping is specified now so the first one that does cannot ship a unix-ism (Appendix A, J-14). |
+| `github-binary` | Fetch `https://api.github.com/repos/<githubRepo>/releases/latest` (via `node -e` + `fetch` — no curl/wget dependency); pick the first asset matching `install.assetPattern` (regex) or default ``new RegExp(`${os}.*${cpu}\|${cpu}.*${os}`, "i")`` with `os ∈ {darwin,linux,windows}`, `cpu ∈ {x86_64,aarch64}`, skipping `.sha256`. Download to a temp dir; extract (`unzip -o` for `.zip` on non-Windows, `tar -xf` otherwise — Win10+ bsdtar handles zips); locate via `findBinary` (prefer `<productId>`, `<productId>-mcp`, `<productId>*`; skip doc/text extensions). Install dir: `~/.local/bin/<productId>` + `chmod 0o755` on unix; **`%LOCALAPPDATA%\wicked\bin\<productId>.exe`, no chmod, PATH-hint note on Windows** (gate on `process.platform`). No current registry product uses this type; the Windows mapping is specified now so the first one that does cannot ship a unix-ism (Appendix A, J-14). |
 | `npm-run` | **Do NOT run the package's own installer** (`npx <pkg> install` may target other CLIs). Record a note explaining this; assets are still staged and copied by THIS script (§6–7). Transitional type. |
 | `manual`, `binary` | No action. Note = `install.instructions` (or a generic "requires manual installation"). Report gets `skipped: true`. |
 | `git-plugin` | No acquisition action (assets come from the git staging path, §6). Note recorded. |
