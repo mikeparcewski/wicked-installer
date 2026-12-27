@@ -300,15 +300,19 @@ This writes a LaunchAgent on macOS or a systemd user unit on Linux/WSL2. It keep
 
 ## Opening Studio to another machine
 
-By default only this computer can reach Studio, and there is no sign-in. To use Studio from another machine, turn sign-in on and put HTTPS in front. The daemon itself stays on `127.0.0.1` and speaks plain HTTP only inside this computer.
+By default only this computer can reach Studio, and there is no sign-in. To use Studio from another machine, turn sign-in on first, then choose how the other machine connects. In every way below the daemon itself stays on `127.0.0.1`.
 
-This guide uses [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) for HTTPS. It gives Studio an `https://` address with a certificate that browsers accept, and only devices in your own Tailscale network can open it. If you don't use Tailscale, see [With your own proxy](#with-your-own-proxy).
+| Way | Good for | Privacy |
+|---|---|---|
+| [SSH tunnel](#ssh-tunnel) | you, from your other computer | Private. No certificate, and Studio isn't opened to the network. |
+| [Caddy with its own certificate](#caddy-with-its-own-certificate) | other people | Private. Each person's machine must trust your certificate once. |
+| [Tailscale HTTPS](#tailscale-https) | other people in your Tailscale network | **Your machine and network names go into a public log.** Browsers accept the certificate without setup. |
 
-**Before you start:**
+**Don't use plain HTTP from another machine.** That includes `wicked-crew serve --host 0.0.0.0` and `tailscale serve --http`. On such an address browsers block functions that Studio needs, so you can't start a chat or send a message in one. With `--host`, access tokens also cross the network unencrypted.
 
-- **Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
-- Tailscale must be installed and signed in on this computer and on the other machine.
-- In Tailscale's admin console, under **DNS**, turn on **MagicDNS** and **HTTPS Certificates**. Tailscale then publishes the names of machines with a certificate, and your network's name, in a public certificate log. Rename a machine first if its name is private.
+**Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
+
+### Turn sign-in on
 
 **1. Create an access token for yourself.** You need wicked-crew 0.28.0 or later. Run this as the user that runs the daemon:
 
@@ -324,7 +328,7 @@ It prints the token once; only a hash is stored. Keep it in a password manager. 
 wicked-crew token create --label "Teammate Name" --trust operator
 ```
 
-**3. Turn sign-in on.** Stop the daemon (Ctrl+C), or remove the service (`wicked-crew serve --uninstall-service`). Then run:
+**3. Require sign-in.** Stop the daemon (Ctrl+C), or remove the service (`wicked-crew serve --uninstall-service`). Then run:
 
 ```bash
 export WICKED_CREW_AUTH=required
@@ -340,59 +344,76 @@ wicked-crew serve --install-service
 
 Open http://127.0.0.1:7701 in a new tab. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, stop and check this step before you go on.
 
-**4. Turn HTTPS on.** On this computer:
+### SSH tunnel
+
+You need an account on this computer that you can reach with SSH. On macOS, turn on **System Settings → General → Sharing → Remote Login**.
+
+On the other machine, run this with your user name and this computer's name, and leave it running:
 
 ```bash
-tailscale serve --bg --https=443 7701
-tailscale serve status
+ssh -N -L 7701:127.0.0.1:7701 you@my-mac
 ```
 
-On macOS, if `tailscale` isn't found, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead. `status` shows the address, for example `https://my-mac.example.ts.net`. If you already serve something on 443, choose another port, such as `--https=8443`; the address then ends in `:8443`.
+Open http://127.0.0.1:7701 on the other machine and sign in. SSH encrypts everything between the two machines. If port 7701 is already in use there, choose another one: `-L 7711:127.0.0.1:7701`, then open http://127.0.0.1:7711.
 
-**5. Open that address on the other machine** and sign in with that person's token.
+To close it, press Ctrl+C in that terminal.
 
-Use `serve`, not `tailscale funnel`: `funnel` puts Studio on the public internet.
+### Caddy with its own certificate
 
-**To close it again,** turn HTTPS off with the port you used:
-
-```bash
-tailscale serve --https=443 off
-```
-
-Tailscale keeps serving after a restart until you do this. To turn sign-in off as well, stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it again. Turn HTTPS off first.
-
-**Good to know:**
-
-- The token stays in that browser tab only. Reloading or closing the tab asks for it again.
-- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Never leave HTTPS on while sign-in is off. (`WICKED_RUNTIME=team` also requires sign-in.)
-- If you keep the token file somewhere else with `WICKED_CREW_TOKENS`, start the daemon by hand: the login service doesn't save that variable.
-- 7701 is the default port. If you start the daemon with another one, use that.
-- To connect an MCP server that signs in through the browser, open Studio on this computer at http://127.0.0.1:7701. That sign-in can't return to another address.
-- Voice isn't covered here: use it on this computer.
-- With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
-
-Rights, revoking a token and signing in through your own identity provider are covered in crew's [identity and auth guide](https://github.com/mikeparcewski/wicked-crew/blob/main/docs/auth.md).
-
-### With your own proxy
-
-Any reverse proxy on this computer works if it ends HTTPS, passes the `Host` header on unchanged and supports WebSockets. With [Caddy](https://caddyserver.com/docs/) and a certificate for your own name, do steps 1 to 3 and use this `Caddyfile`:
+[Caddy](https://caddyserver.com/docs/) can create a certificate from an authority that exists only on your computer, so no name is published. Save this as `Caddyfile`, with the name the other machines use for this computer:
 
 ```
 {
 	auto_https disable_redirects
 }
 
-https://studio.example.com:8443 {
-	tls /path/to/cert.pem /path/to/key.pem
+https://my-mac:8443 {
+	tls internal
 	reverse_proxy 127.0.0.1:7701
 }
 ```
 
-Start it with `caddy run --config Caddyfile` and open `https://studio.example.com:8443`. Port 8443 is used because Rancher Desktop can already hold 80 and 443. Limit who can reach the port with a firewall. Don't log request headers in the proxy: they carry access tokens.
+Start it with `caddy run --config Caddyfile`. Port 8443 is used because Rancher Desktop can already hold 80 and 443.
 
-### Without HTTPS
+Each other machine must trust Caddy's root certificate once. On macOS the file is `~/Library/Application Support/Caddy/pki/authorities/local/root.crt`, on Linux `~/.local/share/caddy/pki/authorities/local/root.crt`. Copy only `root.crt`, never the key next to it. [Caddy's guide](https://caddyserver.com/docs/running) shows how to trust it on macOS, Linux and Windows. Then open `https://my-mac:8443` there and sign in.
 
-`wicked-crew serve --host 0.0.0.0` opens the port on every network this computer is on, over plain HTTP. Anyone who can watch that network can read the access tokens, so this guide doesn't recommend it. The daemon refuses that option unless sign-in is required and a token exists.
+Limit who can reach port 8443 with a firewall. Don't log request headers in the proxy: they carry access tokens. If you have your own certificate, use `tls /path/to/cert.pem /path/to/key.pem` instead of `tls internal`.
+
+To close it, stop Caddy with Ctrl+C.
+
+### Tailscale HTTPS
+
+**Decide this first:** Tailscale's HTTPS certificates are issued publicly. The name of each machine that gets one, and your Tailscale network's name, appear in a public certificate log and can't be removed. If they should stay private, use one of the two ways above.
+
+In Tailscale's admin console, under **DNS**, turn on **MagicDNS** and **HTTPS Certificates**. Then run on this computer:
+
+```bash
+tailscale serve --bg --https=443 7701
+tailscale serve status
+```
+
+On macOS, if `tailscale` isn't found, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead. `status` shows the address, for example `https://my-mac.example.ts.net`. Open it on the other machine and sign in. If you already serve something on 443, choose another port, such as `--https=8443`; the address then ends in `:8443`.
+
+Use `serve`, not `tailscale funnel`: `funnel` puts Studio on the public internet.
+
+To close it, use the port you chose. Tailscale keeps serving after a restart until you do this:
+
+```bash
+tailscale serve --https=443 off
+```
+
+### Good to know
+
+- The token stays in that browser tab only. Reloading or closing the tab asks for it again.
+- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Never leave one of these ways open while sign-in is off. (`WICKED_RUNTIME=team` also requires sign-in.)
+- If you keep the token file somewhere else with `WICKED_CREW_TOKENS`, start the daemon by hand: the login service doesn't save that variable.
+- 7701 is the default port. If you start the daemon with another one, use that.
+- To connect an MCP server that signs in through the browser, open Studio on this computer at http://127.0.0.1:7701.
+- Voice isn't covered here: use it on this computer.
+- With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
+- To turn sign-in off again, close the remote way first. Then stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it again.
+
+Rights, revoking a token and signing in through your own identity provider are covered in crew's [identity and auth guide](https://github.com/mikeparcewski/wicked-crew/blob/main/docs/auth.md).
 
 ## Upgrading
 

@@ -7,7 +7,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Changed
 
-- **docs/INSTALL.md is for wicked-installer 0.11.9 and wicked-crew 0.29.0.** It no longer says that Studio has no login and can't be opened to another machine. A new section shows how to turn sign-in on and open Studio over HTTPS with Tailscale Serve, or with your own proxy (wicked-crew 0.28.0 or later). Its "last checked end to end" line is unchanged until the guide has been run again.
+- **docs/INSTALL.md is for wicked-installer 0.11.9 and wicked-crew 0.29.0.** It no longer says that Studio has no login and can't be opened to another machine. A new section shows how to turn sign-in on and reach Studio privately through an SSH tunnel or Caddy with its own certificate, or with Tailscale HTTPS, which publishes machine and network names (wicked-crew 0.28.0 or later). It warns against plain HTTP, where chats can't start. Its "last checked end to end" line is unchanged until the guide has been run again.
 
 ### Fixed
 
