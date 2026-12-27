@@ -351,10 +351,10 @@ You need an account on this computer that you can reach with SSH. On macOS, turn
 On the other machine, run this with your user name and this computer's name, and leave it running:
 
 ```bash
-ssh -N -L 7701:127.0.0.1:7701 you@my-mac
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:7701:127.0.0.1:7701 you@my-mac
 ```
 
-Open http://127.0.0.1:7701 on the other machine and sign in. SSH encrypts everything between the two machines. If port 7701 is already in use there, choose another one: `-L 7711:127.0.0.1:7701`, then open http://127.0.0.1:7711.
+Open http://127.0.0.1:7701 on the other machine and sign in. SSH encrypts everything between the two machines. If port 7701 is already in use there, the command stops with an error. Then choose another one: `-L 127.0.0.1:7711:127.0.0.1:7701`, and open http://127.0.0.1:7711.
 
 To close it, press Ctrl+C in that terminal.
 
