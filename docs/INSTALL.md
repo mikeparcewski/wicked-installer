@@ -364,10 +364,11 @@ Tailscale keeps serving after a restart until you do this. To turn sign-in off a
 **Good to know:**
 
 - The token stays in that browser tab only. Reloading or closing the tab asks for it again.
-- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon answers only requests addressed to `127.0.0.1` or `localhost`, so the HTTPS address stops working. (`WICKED_RUNTIME=team` also requires sign-in.)
+- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Never leave HTTPS on while sign-in is off. (`WICKED_RUNTIME=team` also requires sign-in.)
 - If you keep the token file somewhere else with `WICKED_CREW_TOKENS`, start the daemon by hand: the login service doesn't save that variable.
 - 7701 is the default port. If you start the daemon with another one, use that.
-- Connect a data source that signs in through the browser on this computer, at http://127.0.0.1:7701. That sign-in can't return to another address.
+- To connect an MCP server that signs in through the browser, open Studio on this computer at http://127.0.0.1:7701. That sign-in can't return to another address.
+- Voice isn't covered here: use it on this computer.
 - With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
 
 Rights, revoking a token and signing in through your own identity provider are covered in crew's [identity and auth guide](https://github.com/mikeparcewski/wicked-crew/blob/main/docs/auth.md).
