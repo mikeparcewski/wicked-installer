@@ -5,6 +5,10 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **docs/INSTALL.md is for wicked-installer 0.11.9 and wicked-crew 0.29.0.** It no longer says that Studio has no login and can't be opened to another machine. A new section shows how to turn sign-in on and then start the daemon with `--host 0.0.0.0` (wicked-crew 0.28.0 or later). Its "last checked end to end" line is unchanged until the guide has been run again.
+
 ### Fixed
 
 - `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, when it is in a config folder that `uninstall` checks: `--claude-home`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. It said "not installed" before. The copy is not deleted, because the installer cannot tell who put it there (#131).

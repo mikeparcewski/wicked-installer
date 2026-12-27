@@ -1,6 +1,6 @@
 # Install Wicked Crew on macOS or Windows (WSL2)
 
-This guide is for wicked-installer 0.11.9 and wicked-crew 0.23.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
+This guide is for wicked-installer 0.11.9 and wicked-crew 0.29.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
 
 Wicked Crew is provided as-is. There's no committed support, SLA or production-readiness claim.
 
@@ -14,6 +14,7 @@ You're responsible for your environment and your AI usage. You choose where it r
 - [macOS install](#macos-install)
 - [Windows install (WSL2)](#windows-install-wsl2)
 - [Keeping it running](#keeping-it-running)
+- [Opening Studio to another machine](#opening-studio-to-another-machine)
 - [Upgrading](#upgrading)
 - [Troubleshooting](#troubleshooting)
 
@@ -27,7 +28,7 @@ The installer also prints "Run /wicked-garden-core setup in Claude Code to compl
 |---|---|
 | Installer | `wicked-installer` |
 | Installs | the newest `wicked-crew` on npm, with Studio bundled, plus `wicked-estate`, `wicked-garden`, `wicked-vault` and `wicked-interactive` |
-| Port | 7701, on the loopback address only (127.0.0.1) |
+| Port | 7701, on the loopback address only (127.0.0.1) unless you [open it to another machine](#opening-studio-to-another-machine) |
 | Agents that do governed work | Claude Code and Codex |
 | Local Kubernetes | Rancher Desktop |
 
@@ -43,7 +44,7 @@ The installer also prints "Run /wicked-garden-core setup in Claude Code to compl
 |---|---|---|
 | Agents run in containers | Agent seats run in isolated containers. Repository checks run in containers on Windows; on macOS they try a container and fall back to the macOS sandbox if one can't start. With the local fallback (see [Troubleshooting](#fallbacks-when-the-containers-wont-work)), agents run as ordinary processes under your user, without the container boundary. | Use an isolated development environment: a dedicated machine or VM with test accounts and only the repositories you intend to use. Not a corporate workstation with production access, secrets or customer data. |
 | Code and documents go to AI providers | Claude Code and Codex send the code, documents and prompts they work on to Anthropic and OpenAI under your accounts. | Use only accounts your organization has approved, and only code and documents you're allowed to share with those providers. |
-| Studio is local | The daemon listens on 127.0.0.1:7701 only. It answers only requests addressed to `127.0.0.1` or `localhost`, and refuses changes from other websites. It has no login of its own. | Don't expose the port, forward it, or bind it to another address. Anyone who can reach it on your machine can use it. |
+| Studio is local by default | The daemon listens on 127.0.0.1:7701 only. It answers only requests addressed to `127.0.0.1` or `localhost`, and refuses changes from other websites. Sign-in is off, so anyone who can reach the port on your machine can use Studio with full rights. | Don't forward the port while sign-in is off. To use Studio from another machine, turn sign-in on first: see [Opening Studio to another machine](#opening-studio-to-another-machine). |
 | Pull requests | Delivered jobs push branches and open pull requests with the GitHub account `gh` is signed in to, and commit with your git name and email. | Use a GitHub account and repositories meant for this trial. |
 
 ## Before you start
@@ -296,6 +297,63 @@ This writes a LaunchAgent on macOS or a systemd user unit on Linux/WSL2. It keep
 
 - To keep it running after you close the Ubuntu window, run `sudo loginctl enable-linger $USER` once.
 - The service still runs only while the Ubuntu VM is running: open Ubuntu once after a Windows restart.
+
+## Opening Studio to another machine
+
+By default only this computer can reach Studio, and there is no sign-in. From wicked-crew 0.28.0 you can open it to other machines with `wicked-crew serve --host 0.0.0.0`. Turn sign-in on first: the daemon refuses to start with that option unless sign-in is required and at least one access token exists.
+
+**Before you do:**
+
+- **The connection is plain HTTP.** Access tokens cross the network unencrypted. Put a reverse proxy with TLS in front, or use a network you trust.
+- **`0.0.0.0` means every network this computer is on.** Limit who can reach port 7701 with a firewall. A single address, such as `--host 192.168.1.20`, is refused.
+- **Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
+
+**1. Create an access token for yourself.** Run this as the user that runs the daemon:
+
+```bash
+wicked-crew token create --label "Your Name"
+```
+
+It prints the token once; only a hash is stored. Keep it in a password manager. This token has `admin` rights.
+
+**2. Create one for each other person.** Use `operator` for someone who works in Studio, or `observer` for someone who only looks:
+
+```bash
+wicked-crew token create --label "Teammate Name" --trust operator
+```
+
+**3. Turn sign-in on and try it on this computer.** Stop the daemon (Ctrl+C), or remove the service (`wicked-crew serve --uninstall-service`). Then run:
+
+```bash
+export WICKED_CREW_AUTH=required
+wicked-crew serve
+```
+
+Open http://127.0.0.1:7701. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, sign-in is off, so don't go on.
+
+**4. Open it.** Stop the daemon again and start it from the same shell:
+
+```bash
+wicked-crew serve --host 0.0.0.0
+```
+
+Or, for the login service, which saves both the option and `WICKED_CREW_AUTH`:
+
+```bash
+wicked-crew serve --install-service --host 0.0.0.0
+```
+
+On the other machine, open `http://<this computer's address>:7701`, or your proxy's address, and sign in with that person's token.
+
+**Good to know:**
+
+- The token stays in that browser tab only. Reloading or closing the tab asks for it again.
+- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon refuses `--host 0.0.0.0`; without `--host` it starts on this computer only, with sign-in off.
+- With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
+- On Windows, WSL2's network and the Windows firewall must also let the port through. This guide hasn't tested that.
+- To go back, stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it without `--host`.
+
+Rights, revoking a token and signing in through your own identity provider are covered in crew's [identity and auth guide](https://github.com/mikeparcewski/wicked-crew/blob/main/docs/auth.md).
 
 ## Upgrading
 
