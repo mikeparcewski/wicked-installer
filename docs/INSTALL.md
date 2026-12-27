@@ -304,7 +304,7 @@ By default only this computer can reach Studio, and there is no sign-in. From wi
 
 **Before you do:**
 
-- **The connection is plain HTTP.** Access tokens cross the network unencrypted. Put a reverse proxy with TLS in front, or use a network you trust.
+- **The connection is plain HTTP.** Access tokens cross the network unencrypted, so use `--host` only on a network you trust. Otherwise run a reverse proxy with TLS on this computer: do steps 1 to 3, leave out `--host`, point the proxy at `127.0.0.1:7701` and give people its HTTPS address.
 - **`0.0.0.0` means every network this computer is on.** Limit who can reach port 7701 with a firewall. A single address, such as `--host 192.168.1.20`, is refused.
 - **Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
 
@@ -329,7 +329,7 @@ export WICKED_CREW_AUTH=required
 wicked-crew serve
 ```
 
-Open http://127.0.0.1:7701. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, sign-in is off, so don't go on.
+Open http://127.0.0.1:7701 in a new tab. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, stop and check step 3 before you go on.
 
 **4. Open it.** Stop the daemon again and start it from the same shell:
 
@@ -343,12 +343,14 @@ Or, for the login service, which saves both the option and `WICKED_CREW_AUTH`:
 wicked-crew serve --install-service --host 0.0.0.0
 ```
 
-On the other machine, open `http://<this computer's address>:7701`, or your proxy's address, and sign in with that person's token.
+On the other machine, open `http://<this computer's address>:7701` and sign in with that person's token.
 
 **Good to know:**
 
 - The token stays in that browser tab only. Reloading or closing the tab asks for it again.
-- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon refuses `--host 0.0.0.0`; without `--host` it starts on this computer only, with sign-in off.
+- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon refuses `--host 0.0.0.0`; without `--host` it starts on this computer only, with sign-in off. (`WICKED_RUNTIME=team` also requires sign-in.)
+- If you keep the token file somewhere else with `WICKED_CREW_TOKENS`, start the daemon by hand: the login service doesn't save that variable.
+- 7701 is the default port. If you start the daemon with another one, use that.
 - With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
 - On Windows, WSL2's network and the Windows firewall must also let the port through. This guide hasn't tested that.
 - To go back, stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it without `--host`.
