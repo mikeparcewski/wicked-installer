@@ -300,15 +300,17 @@ This writes a LaunchAgent on macOS or a systemd user unit on Linux/WSL2. It keep
 
 ## Opening Studio to another machine
 
-By default only this computer can reach Studio, and there is no sign-in. From wicked-crew 0.28.0 you can open it to other machines with `wicked-crew serve --host 0.0.0.0`. Turn sign-in on first: the daemon refuses to start with that option unless sign-in is required and at least one access token exists.
+By default only this computer can reach Studio, and there is no sign-in. To use Studio from another machine, turn sign-in on and put HTTPS in front. The daemon itself stays on `127.0.0.1` and speaks plain HTTP only inside this computer.
 
-**Before you do:**
+This guide uses [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) for HTTPS. It gives Studio an `https://` address with a certificate that browsers accept, and only devices in your own Tailscale network can open it. If you don't use Tailscale, see [With your own proxy](#with-your-own-proxy).
 
-- **The connection is plain HTTP.** Access tokens cross the network unencrypted, so use `--host` only on a network you trust. Otherwise run a reverse proxy with TLS on this computer: do steps 1 to 3, leave out `--host`, point the proxy at `127.0.0.1:7701` and give people its HTTPS address.
-- **`0.0.0.0` means every network this computer is on.** Limit who can reach port 7701 with a firewall. A single address, such as `--host 192.168.1.20`, is refused.
+**Before you start:**
+
 - **Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
+- Tailscale must be installed and signed in on this computer and on the other machine.
+- In Tailscale's admin console, under **DNS**, turn on **MagicDNS** and **HTTPS Certificates**. Tailscale then publishes the names of machines with a certificate, and your network's name, in a public certificate log. Rename a machine first if its name is private.
 
-**1. Create an access token for yourself.** Run this as the user that runs the daemon:
+**1. Create an access token for yourself.** You need wicked-crew 0.28.0 or later. Run this as the user that runs the daemon:
 
 ```bash
 wicked-crew token create --label "Your Name"
@@ -322,40 +324,74 @@ It prints the token once; only a hash is stored. Keep it in a password manager. 
 wicked-crew token create --label "Teammate Name" --trust operator
 ```
 
-**3. Turn sign-in on and try it on this computer.** Stop the daemon (Ctrl+C), or remove the service (`wicked-crew serve --uninstall-service`). Then run:
+**3. Turn sign-in on.** Stop the daemon (Ctrl+C), or remove the service (`wicked-crew serve --uninstall-service`). Then run:
 
 ```bash
 export WICKED_CREW_AUTH=required
 wicked-crew serve
 ```
 
-Open http://127.0.0.1:7701 in a new tab. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, stop and check step 3 before you go on.
-
-**4. Open it.** Stop the daemon again and start it from the same shell:
+Or, for the login service, which saves `WICKED_CREW_AUTH`:
 
 ```bash
-wicked-crew serve --host 0.0.0.0
+export WICKED_CREW_AUTH=required
+wicked-crew serve --install-service
 ```
 
-Or, for the login service, which saves both the option and `WICKED_CREW_AUTH`:
+Open http://127.0.0.1:7701 in a new tab. Studio shows **Sign in to this daemon**: paste your token. If that screen doesn't appear, stop and check this step before you go on.
+
+**4. Turn HTTPS on.** On this computer:
 
 ```bash
-wicked-crew serve --install-service --host 0.0.0.0
+tailscale serve --bg --https=443 7701
+tailscale serve status
 ```
 
-On the other machine, open `http://<this computer's address>:7701` and sign in with that person's token.
+On macOS, if `tailscale` isn't found, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead. `status` shows the address, for example `https://my-mac.example.ts.net`. If you already serve something on 443, choose another port, such as `--https=8443`; the address then ends in `:8443`.
+
+**5. Open that address on the other machine** and sign in with that person's token.
+
+Use `serve`, not `tailscale funnel`: `funnel` puts Studio on the public internet.
+
+**To close it again,** turn HTTPS off with the port you used:
+
+```bash
+tailscale serve --https=443 off
+```
+
+Tailscale keeps serving after a restart until you do this. To turn sign-in off as well, stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it again. Turn HTTPS off first.
 
 **Good to know:**
 
 - The token stays in that browser tab only. Reloading or closing the tab asks for it again.
-- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon refuses `--host 0.0.0.0`; without `--host` it starts on this computer only, with sign-in off. (`WICKED_RUNTIME=team` also requires sign-in.)
+- When you start the daemon by hand, `WICKED_CREW_AUTH=required` must be set every time. Without it, the daemon answers only requests addressed to `127.0.0.1` or `localhost`, so the HTTPS address stops working. (`WICKED_RUNTIME=team` also requires sign-in.)
 - If you keep the token file somewhere else with `WICKED_CREW_TOKENS`, start the daemon by hand: the login service doesn't save that variable.
 - 7701 is the default port. If you start the daemon with another one, use that.
+- Connect a data source that signs in through the browser on this computer, at http://127.0.0.1:7701. That sign-in can't return to another address.
 - With sign-in on, the `curl` checks in this guide also need `-H "Authorization: Bearer <token>"`, and commands such as `wicked-crew status` read the token from `WICKED_CREW_TOKEN`.
-- On Windows, WSL2's network and the Windows firewall must also let the port through. This guide hasn't tested that.
-- To go back, stop the daemon or remove the service, run `unset WICKED_CREW_AUTH`, and start it without `--host`.
 
 Rights, revoking a token and signing in through your own identity provider are covered in crew's [identity and auth guide](https://github.com/mikeparcewski/wicked-crew/blob/main/docs/auth.md).
+
+### With your own proxy
+
+Any reverse proxy on this computer works if it ends HTTPS, passes the `Host` header on unchanged and supports WebSockets. With [Caddy](https://caddyserver.com/docs/) and a certificate for your own name, do steps 1 to 3 and use this `Caddyfile`:
+
+```
+{
+	auto_https disable_redirects
+}
+
+https://studio.example.com:8443 {
+	tls /path/to/cert.pem /path/to/key.pem
+	reverse_proxy 127.0.0.1:7701
+}
+```
+
+Start it with `caddy run --config Caddyfile` and open `https://studio.example.com:8443`. Port 8443 is used because Rancher Desktop can already hold 80 and 443. Limit who can reach the port with a firewall. Don't log request headers in the proxy: they carry access tokens.
+
+### Without HTTPS
+
+`wicked-crew serve --host 0.0.0.0` opens the port on every network this computer is on, over plain HTTP. Anyone who can watch that network can read the access tokens, so this guide doesn't recommend it. The daemon refuses that option unless sign-in is required and a token exists.
 
 ## Upgrading
 
