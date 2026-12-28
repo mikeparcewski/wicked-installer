@@ -1,0 +1,163 @@
+# T7, T8, T9 for wicked-installer 0.11.10 on clean GitHub-hosted runners.
+# ALTERNATIVE (macOS 26): pack and T7/T8 on macos-26 arm64 (claim: "T7/T8 on macOS 26"); macOS jobs run one at a time.
+# Lives ONLY on the throwaway branch `test/0.11.10-hosted-h8` (never merged, deleted after collection).
+# Runs on the push of that branch only: no manual dispatch, no tag, no npm publish, no secrets, read-only token,
+# GitHub-hosted runners only. The package is built from commit 57115f1d itself and must equal the local slot's
+# package (same files and bytes per file, same npm integrity, same version) before any part runs.
+name: installer 0.11.10 hosted tests (throwaway branch)
+on:
+  push:
+    branches: [test/0.11.10-hosted-h8]
+permissions:
+  contents: read
+concurrency:
+  group: installer-0.11.10-hosted
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: 57115f1d7375ab56c6316af159ace66aa70830c5   # the 0.11.10 draft with the cluster-step fix (H8)
+  PACK_NODE: '26.15.0'      # the slot packed with Node 26.15.0 and npm 11.21.3; same tar, gzip re-encoded with system zlib
+  RUN_NODE: '22.12.0'       # what users run: Crew's floor (engines.node >=22.12.0)
+jobs:
+  pack:   # macOS arm64 only to reach the native /usr/bin/python3 with the system zlib (1.2.12) used by the slot
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: /bin/bash -eo pipefail {0}    # the image's bash 3.2 (Homebrew's bash is not on the macOS images)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: '${{ env.SOURCE_COMMIT }}', persist-credentials: false, path: src }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false, path: harness }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '${{ env.PACK_NODE }}' }
+      - name: preflight every tool this job calls
+        run: /bin/bash harness/hosted/preflight-tools.sh pack-macos
+      - name: build and pack commit 57115f1d itself
+        working-directory: src
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(node --version)" = "v$PACK_NODE"
+          test "$(npm --version)" = 11.21.3
+          npm ci
+          npm run build
+          npm pack --ignore-scripts --json > ../pack.json
+          test -f wicked-installer-0.11.10.tgz
+      - name: npm SRI of the emitted archive, its exact tar, then (if needed) re-encode with the system zlib
+        run: |
+          set -euo pipefail
+          mkdir final
+          /bin/bash harness/hosted/reencode-pack.sh src/wicked-installer-0.11.10.tgz pack.json harness/hosted/slot.env final/wicked-installer-0.11.10.tgz
+      - name: final archive equals the slot's (count, names, hashes, version, integrity, archive sha256)
+        # Manifests sorted by path in the C locale at compare time (run 52360299236). npm's SRI was checked
+        # against the emitted archive in the step before; pack.json is not changed.
+        run: /bin/bash harness/hosted/compare-pack.sh final/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
+      - name: inputs for the parts (the final, byte-identical archive only)
+        run: |
+          set -euo pipefail
+          s=$(shasum -a 256 final/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
+          test "$s" = 842f2f9171f6ef6e7c854817102d225a6a8de3df97814742478e85d5cbd2041d
+          mkdir in
+          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh harness/hosted/brew-pinned.sh harness/hosted/brew-pins.txt runner-manifest.txt in/
+          sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
+
+  macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8 on macOS 26; each part on a fresh runner
+    needs: pack
+    strategy:
+      fail-fast: false
+      max-parallel: 1          # at most one macOS runner at a time (capacity)
+      matrix:
+        part: [t7-names, t7-picker, t8-fault, t8-over-crew]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: in, path: in }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '${{ env.RUN_NODE }}' }
+      - name: preflight every tool this job calls
+        shell: /bin/bash -eo pipefail {0}
+        run: /bin/bash in/preflight-tools.sh test-macos
+      - name: bash 5 from Homebrew (bash pinned and attested, that exact bottle poured and compared; its libraries logged)
+        shell: /bin/bash -eo pipefail {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /bin/bash in/brew-pinned.sh install in/brew-pins.txt
+          B5="$(brew --prefix)/bin/bash"
+          case "$("$B5" --version | head -1)" in "GNU bash, version 5.3.20("*) ;; *) echo "bash version mismatch"; exit 1;; esac
+          real=$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$B5")
+          codesign --verify --strict "$real"
+          "$B5" -c 'shopt -s inherit_errexit'
+          echo "bash5 $real sha256 $(shasum -a 256 "$real" | cut -d' ' -f1)"
+      - name: run ${{ matrix.part }}
+        timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
+        env: { SKIP_NODE: '1' }
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$(uname -m)" = arm64
+          test "$(node --version)" = "v$RUN_NODE"
+          B5="$(brew --prefix)/bin/bash"
+          "$B5" -c 'shopt -s inherit_errexit'
+          case "${{ matrix.part }}" in
+            t7-names) "$B5" in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
+            t7-picker) "$B5" in/t7-guest.sh picker "$PWD/in" "$PWD/out" ;;
+            t8-fault) "$B5" in/t8-guest.sh fault "$PWD/in" "$PWD/out" ;;
+            t8-over-crew) "$B5" in/t8-guest.sh over-crew "$PWD/in" "$PWD/out" ;;
+          esac
+      - id: publish
+        if: always()
+        name: public folder from the allowlist only, then the redaction gate
+        shell: /bin/bash {0}
+        run: |
+          /bin/bash in/publish-allowlist.sh out public || exit 1
+          /bin/bash in/redact-gate.sh public || exit 1
+      - if: always() && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }
+
+  linux:   # T9 on the real platform, Linux x64: clean install without a cluster, and with k3s on the runner
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [t9-names, t9-cluster]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: in, path: in }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '${{ env.RUN_NODE }}' }
+      - name: preflight every tool this job calls
+        run: bash in/preflight-tools.sh test-linux
+      - name: run ${{ matrix.part }}
+        timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
+        env: { SKIP_NODE: '1' }
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
+          test "$(node --version)" = "v$RUN_NODE"
+          case "${{ matrix.part }}" in
+            t9-names) bash in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
+            t9-cluster) bash in/t9-cluster.sh "$PWD/in" "$PWD/out" ;;
+          esac
+      - id: publish
+        if: always()
+        name: public folder from the allowlist only, then the redaction gate
+        run: |
+          bash in/publish-allowlist.sh out public || exit 1
+          bash in/redact-gate.sh public || exit 1
+      - if: always() && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }

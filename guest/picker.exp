@@ -1,0 +1,59 @@
+#!/usr/bin/expect -f
+# T7 picker part, in the guest: drive the real interactive installer with a scripted keyboard.
+# Use: expect picker.exp <transcript file> [<status file>]
+# Custom selection -> 'a' (all eight) -> Enter -> Proceed: y -> agents: Space on the first row -> Enter
+# -> uv and Python questions: Enter (their default is yes). 40-minute limit for the whole install.
+# The status file (published) holds fixed words only: the last prompt reached, how the script ended, its exit code.
+set timeout 120
+log_file -noappend [lindex $argv 0]
+set status_file [lindex $argv 1]
+set last "none"
+proc finish {how code} {
+  global status_file last
+  if {$status_file ne ""} {
+    set f [open $status_file w]
+    puts $f "picker-last-prompt $last"
+    puts $f "picker-end $how"
+    puts $f "picker-exit $code"
+    close $f
+  }
+  exit $code
+}
+# The installer ended before the next prompt: its own exit code, as the end of the script would give.
+proc ended_early {where} {
+  catch wait result
+  finish "eof-before-$where" [lindex $result 3]
+}
+set env(TERM) xterm-256color
+spawn wicked-installer
+expect {
+  "How would you like to install?" { set last mode; send "\033\[B"; sleep 0.5; send "\r" }
+  timeout { puts "no mode prompt"; finish timeout-mode 2 }
+  eof { ended_early mode }
+}
+expect {
+  "Select products to install" { set last products; sleep 0.5; send "a"; sleep 0.5; send "\r" }
+  timeout { puts "no product prompt"; finish timeout-products 3 }
+  eof { ended_early products }
+}
+expect {
+  "Proceed with installation?" { set last confirm; send "y\r" }
+  timeout { puts "no confirm prompt"; finish timeout-confirm 4 }
+  eof { ended_early confirm }
+}
+expect {
+  "Add the tools to which coding agents?" { set last agents; sleep 0.5; send " "; sleep 0.5; send "\r" }
+  timeout { puts "no agent prompt"; finish timeout-agents 5 }
+  eof { ended_early agents }
+}
+set timeout 2400
+while {1} {
+  expect {
+    -re "needs uv, which is not installed" { set last uv; send "\r"; exp_continue }
+    -re "Install Python .* with uv now" { set last python; send "\r"; exp_continue }
+    eof { break }
+    timeout { puts "install did not finish in 40 minutes"; finish timeout-install 6 }
+  }
+}
+catch wait result
+finish installer-ended [lindex $result 3]
