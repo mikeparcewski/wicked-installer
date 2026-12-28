@@ -1,0 +1,36 @@
+#!/usr/bin/expect -f
+# T7 picker part, in the guest: drive the real interactive installer with a scripted keyboard.
+# Use: expect picker.exp <transcript file>
+# Custom selection -> 'a' (all eight) -> Enter -> Proceed: y -> agents: Space on the first row -> Enter
+# -> uv and Python questions: Enter (their default is yes). 40-minute limit for the whole install.
+set timeout 120
+log_file -noappend [lindex $argv 0]
+set env(TERM) xterm-256color
+spawn wicked-installer
+expect {
+  "How would you like to install?" { send "\033\[B"; sleep 0.5; send "\r" }
+  timeout { puts "no mode prompt"; exit 2 }
+}
+expect {
+  "Select products to install" { sleep 0.5; send "a"; sleep 0.5; send "\r" }
+  timeout { puts "no product prompt"; exit 3 }
+}
+expect {
+  "Proceed with installation?" { send "y\r" }
+  timeout { puts "no confirm prompt"; exit 4 }
+}
+expect {
+  "Add the tools to which coding agents?" { sleep 0.5; send " "; sleep 0.5; send "\r" }
+  timeout { puts "no agent prompt"; exit 5 }
+}
+set timeout 2400
+while {1} {
+  expect {
+    -re "needs uv, which is not installed" { send "\r"; exp_continue }
+    -re "Install Python .* with uv now" { send "\r"; exp_continue }
+    eof { break }
+    timeout { puts "install did not finish in 40 minutes"; exit 6 }
+  }
+}
+catch wait result
+exit [lindex $result 3]
