@@ -3,9 +3,13 @@
 # Last check before an upload. Redacts sign-in values in every file of <folder> in place, then refuses (exit 1) if
 # any value other than the exact placeholder REDACTED is left, if key material is present, if a file is larger
 # than 5 MB, or if any file or folder cannot be read. It never prints a matched value: only file name and line number.
-# Forms, case-insensitive: link parameters (?t= &code= #token= …), KEY=value and KEY: value, JSON "key": "value",
-# Bearer <value>. Keys: token, access_token, refresh_token, id_token, api_key, client_secret, secret, password,
-# authorization, session, signin, auth.
+# What it covers (and only this; the upload allowlist is the main protection):
+#  - link parameters ?/&/# with t, code, key, sig, signature or any key name below, e.g. ?t=v &sig=v #token=v;
+#  - a URL path segment after /token/, /tokens/, /auth/, /signin/ or /t/;
+#  - KEY=value and KEY: value, JSON "key": "value", Bearer <value>, for the key names: any NAME_TOKEN, NAME_KEY,
+#    NAME_SECRET, X-Api-Key, token, access_token, refresh_token, id_token, api_key/apikey, client_secret, secret,
+#    password, authorization, session, signin, auth (letter case ignored);
+#  - raw tokens shaped ghp_/gho_/ghu_/ghs_/ghr_…, github_pat_…, npm_… (20+ characters).
 set -uo pipefail
 CHECK_ONLY=0; [ "${1:-}" = --check-only ] && { CHECK_ONLY=1; shift; }
 D=${1:?folder}
@@ -20,16 +24,22 @@ while IFS= read -r -d '' f; do
 done < "$list"
 rm -f "$list"
 [ "${#files[@]}" -gt 0 ] || { echo "redact-gate: $D is empty"; exit 0; }
-KEYS='(?:access_token|refresh_token|id_token|token|api_?key|client_secret|secret|password|authorization|session|signin|auth)'
+KEYS='(?:[A-Za-z0-9]+_(?:token|key|secret)|x-api-key|access_token|refresh_token|id_token|token|api_?key|client_secret|secret|password|authorization|session|signin|auth)'
+RAW='(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,})'   # well-known raw token shapes
 OKV='REDACTED(?=[\s"&,;}#]|$)'        # the placeholder counts only when it is the whole value
+OKVP='REDACTED(?=[\s"&,;}#/?]|$)'     # the same for a URL path segment
 REDACT='
-  s/([?&#](?:t|code|key|'"$KEYS"')=)(?!'"$OKV"')[^\s&"#]+/${1}REDACTED/gi;
+  s/([?&#](?:t|code|key|sig|signature|'"$KEYS"')=)(?!'"$OKV"')[^\s&"#]+/${1}REDACTED/gi;
+  s~(/(?:token|tokens|auth|signin|t)/)(?!'"$OKVP"')[^/\s?#"]+~${1}REDACTED~gi;
+  s/\b'"$RAW"'/REDACTED/g;
   s/("'"$KEYS"'"\s*:\s*")(?!REDACTED")[^"]*/${1}REDACTED/gi;
   s/(Bearer\s+)(?!'"$OKV"')[A-Za-z0-9._~+\/=-]+/${1}REDACTED/gi;
   s/(?<![?&#"\w])('"$KEYS"'\s*[=:]\s*)(?!'"$OKV"'|Bearer\s)(?!")[^\s"&,;}]+/${1}REDACTED/gi;
 '
 LEFT='
-  m/[?&#](?:t|code|key|'"$KEYS"')=(?!'"$OKV"')[^\s&"#]/i ||
+  m/[?&#](?:t|code|key|sig|signature|'"$KEYS"')=(?!'"$OKV"')[^\s&"#]/i ||
+  m~/(?:token|tokens|auth|signin|t)/(?!'"$OKVP"')[^/\s?#"]~i ||
+  m/\b'"$RAW"'/ ||
   m/"'"$KEYS"'"\s*:\s*"(?!REDACTED")[^"]/i ||
   m/Bearer\s+(?!'"$OKV"')[A-Za-z0-9._~+\/=-]/i ||
   m/(?<![?&#"\w])'"$KEYS"'\s*[=:]\s*(?!'"$OKV"'|Bearer\s)(?!")[^\s"&,;}]/i

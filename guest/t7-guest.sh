@@ -39,6 +39,10 @@ platform() {
   exit 1
 }
 ( platform ) || { echo "refusing: only a GitHub-hosted runner (macOS arm64, Linux x86_64) or a marked tart guest" | tee -a "$LOG"; exit 2; }
+# Plain text for every output the steps match: chalk 5.6.2 (supports-color) gives level 0 for FORCE_COLOR=0.
+# Without it, output to a file is already plain (non-TTY check before the CI check); this makes it explicit.
+# The picker runs in a real terminal and keeps its own setting (see pick).
+export FORCE_COLOR=0
 # shellcheck disable=SC1091
 . "$IN/expected.env"
 { sw_vers 2>/dev/null || cat /etc/os-release; uname -sm; date -u; } > "$OUT/platform.txt"
@@ -147,7 +151,7 @@ if [ "$PART" = names ]; then
 fi
 
 if [ "$PART" = picker ]; then
-  pick() { /usr/bin/expect "$IN/picker.exp" "$OUT/picker.raw.txt" || exit 1; }
+  pick() { env -u FORCE_COLOR /usr/bin/expect "$IN/picker.exp" "$OUT/picker.raw.txt" || exit 1; }   # unchanged picker behaviour
   check 04-picker-all-eight pick
   picked() {
     perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g' "$OUT/picker.raw.txt" > "$OUT/picker.txt" || exit 1

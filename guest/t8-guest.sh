@@ -38,6 +38,10 @@ platform() {
   exit 1
 }
 ( platform ) || { echo "refusing: only a GitHub-hosted macOS arm64 runner or a marked tart guest" | tee -a "$LOG"; exit 2; }
+# Plain text for every output the steps match: chalk 5.6.2 (supports-color) gives level 0 for FORCE_COLOR=0.
+# Without it, output to a file is already plain (non-TTY check before the CI check); this makes it explicit.
+# The picker runs in a real terminal and keeps its own setting (see pick).
+export FORCE_COLOR=0
 # shellcheck disable=SC1091
 . "$IN/expected.env"
 { sw_vers; uname -sm; date -u; } > "$OUT/platform.txt"
