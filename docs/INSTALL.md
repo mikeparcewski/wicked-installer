@@ -314,6 +314,8 @@ Repositories and job history live in `~/.wicked-crew`, and Studio sign-ins live 
 
 ## Troubleshooting
 
+**Choosing several products at once.** The installer can then install a product before one it needs: Garden before Vault, or Crew before Garden or Estate. If one of them fails, the run carries on and you can be left with a partial install. To avoid this, name only the product you want and let the installer add what it needs, or install the needed product first in a run of its own (Vault before Garden; Garden and Estate before Crew).
+
 | You see | Cause | Fix |
 |---|---|---|
 | Chat says "No helper is signed in yet" | Claude Code and Codex aren't signed in on this install | Studio → Helpers → sign in both |
