@@ -20,6 +20,9 @@ jobs:
   pack:   # macOS arm64 only to reach the native /usr/bin/python3 with the system zlib (1.2.12) used by the slot
     runs-on: macos-15
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: /bin/bash -eo pipefail {0}    # the image's bash 3.2 (Homebrew's bash is not on macos-15)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { ref: '${{ env.SOURCE_COMMIT }}', persist-credentials: false, path: src }
@@ -27,6 +30,8 @@ jobs:
         with: { persist-credentials: false, path: harness }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '${{ env.PACK_NODE }}' }
+      - name: preflight every tool this job calls
+        run: /bin/bash harness/hosted/preflight-tools.sh pack-macos
       - name: build and pack commit ca51c417 itself
         working-directory: src
         run: |
@@ -45,18 +50,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir final
-          "$(brew --prefix)/bin/bash" harness/hosted/reencode-pack.sh src/wicked-installer-0.11.10.tgz pack.json harness/hosted/slot.env final/wicked-installer-0.11.10.tgz
+          /bin/bash harness/hosted/reencode-pack.sh src/wicked-installer-0.11.10.tgz pack.json harness/hosted/slot.env final/wicked-installer-0.11.10.tgz
       - name: final archive equals the slot's (count, names, hashes, version, integrity, archive sha256)
         # Manifests sorted by path in the C locale at compare time (run 52360299236). npm's SRI was checked
         # against the emitted archive in the step before; pack.json is not changed.
-        run: bash harness/hosted/compare-pack.sh final/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
+        run: /bin/bash harness/hosted/compare-pack.sh final/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
       - name: inputs for the parts (the final, byte-identical archive only)
         run: |
           set -euo pipefail
           s=$(shasum -a 256 final/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
           test "$s" = 137ab5ca6622a2dbe90a568b2d18326d1b09b11993cf6fceb92f4b7fc5822abe
           mkdir in
-          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh runner-manifest.txt in/
+          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh runner-manifest.txt in/
           sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
@@ -74,6 +79,37 @@ jobs:
         with: { name: in, path: in }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '${{ env.RUN_NODE }}' }
+      - name: preflight every tool this job calls
+        shell: /bin/bash -eo pipefail {0}
+        run: /bin/bash in/preflight-tools.sh test-macos
+      - name: bash 5 from Homebrew (pinned version and bottle, attested, recorded)
+        shell: /bin/bash -eo pipefail {0}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+          GH_TOKEN: ${{ github.token }}
+          BASH_VERSION_PIN: '5.3.20'
+          BASH_BOTTLE_SHA256: 753bdd9943047829a2f8469ed2d29fc71d0de5572df2a6d0e7b3f30be71ae937   # arm64_sequoia, formulae.brew.sh
+        run: |
+          set -u
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          info=$(brew info --json=v2 bash)
+          v=$(printf '%s' "$info" | /usr/bin/python3 -c 'import json,sys;f=json.load(sys.stdin)["formulae"][0];print(f["versions"]["stable"], f.get("revision",0))')
+          test "$v" = "$BASH_VERSION_PIN 0"
+          s=$(printf '%s' "$info" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin)["formulae"][0]["bottle"]["stable"]["files"]["arm64_sequoia"]["sha256"])')
+          test "$s" = "$BASH_BOTTLE_SHA256"
+          brew fetch --force-bottle --bottle-tag=arm64_sequoia bash
+          f=$(brew --cache --bottle-tag=arm64_sequoia bash)
+          test "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$BASH_BOTTLE_SHA256"
+          gh attestation verify "$f" --repo Homebrew/homebrew-core
+          brew install bash
+          B5="$(brew --prefix)/bin/bash"
+          real=$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$B5")
+          case "$("$B5" --version | head -1)" in "GNU bash, version $BASH_VERSION_PIN("*) ;; *) echo "bash version mismatch"; exit 1;; esac
+          codesign --verify --strict "$real"
+          "$B5" -c 'shopt -s inherit_errexit'
+          echo "bash5 $real sha256 $(shasum -a 256 "$real" | cut -d' ' -f1) bottle $BASH_BOTTLE_SHA256"
       - name: run ${{ matrix.part }}
         timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
         env: { SKIP_NODE: '1' }
@@ -83,7 +119,8 @@ jobs:
           test "$RUNNER_OS" = macOS
           test "$(uname -m)" = arm64
           test "$(node --version)" = "v$RUN_NODE"
-          B5="$(brew --prefix)/bin/bash"; "$B5" -c 'shopt -s inherit_errexit'
+          B5="$(brew --prefix)/bin/bash"
+          "$B5" -c 'shopt -s inherit_errexit'
           case "${{ matrix.part }}" in
             t7-names) "$B5" in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
             t7-picker) "$B5" in/t7-guest.sh picker "$PWD/in" "$PWD/out" ;;
@@ -93,10 +130,10 @@ jobs:
       - id: publish
         if: always()
         name: public folder from the allowlist only, then the redaction gate
+        shell: /bin/bash {0}
         run: |
-          B5="$(brew --prefix)/bin/bash"
-          "$B5" in/publish-allowlist.sh out public || exit 1
-          "$B5" in/redact-gate.sh public || exit 1
+          /bin/bash in/publish-allowlist.sh out public || exit 1
+          /bin/bash in/redact-gate.sh public || exit 1
       - if: always() && steps.publish.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }
@@ -114,6 +151,8 @@ jobs:
         with: { name: in, path: in }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '${{ env.RUN_NODE }}' }
+      - name: preflight every tool this job calls
+        run: bash in/preflight-tools.sh test-linux
       - name: run ${{ matrix.part }}
         timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
         env: { SKIP_NODE: '1' }
