@@ -314,7 +314,7 @@ Repositories and job history live in `~/.wicked-crew`, and Studio sign-ins live 
 
 ## Troubleshooting
 
-**Choosing several products at once.** The installer can then install a product before one it needs: Garden before Vault, or Crew before Garden or Estate. If one of them fails, the run carries on and you can be left with a partial install. To avoid this, name only the product you want and let the installer add what it needs, or install the needed product first in a run of its own (Vault before Garden; Garden and Estate before Crew).
+**Choosing several products at once.** The installer installs them one after another. A product can come before one it needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure, install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install the rest.
 
 | You see | Cause | Fix |
 |---|---|---|
