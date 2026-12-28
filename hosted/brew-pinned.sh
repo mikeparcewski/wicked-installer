@@ -3,9 +3,10 @@
 # brew-pinned.sh verify-keg <name> <version> <bottle-file>   (also used offline by the self-test)
 # brew-pinned.sh log-closure <binary>                       (offline: logs every prefix library it loads)
 #
-# install: for every line "name version rebuild sha256" of <pins-file> (today: bash only):
-#   1. the formula's API data says exactly that version, revision 0, bottle rebuild and arm64_sequoia SHA-256;
-#   2. `brew fetch --bottle-tag=arm64_sequoia` (a bottle fetch; brew refuses it with --force-bottle) and the
+# install: for every line "name version rebuild sha256 bottle-tag os-major" of <pins-file> (today: bash only):
+#   0. this host's macOS major version = the line's os-major (the bottle tag must fit the OS it runs on);
+#   1. the formula's API data says exactly that version, revision 0, bottle rebuild and <bottle-tag> SHA-256;
+#   2. `brew fetch --bottle-tag=<bottle-tag>` (a bottle fetch; brew refuses it with --force-bottle) and the
 #      fetched file's SHA-256 = the pin;
 #   3. `gh attestation verify <file> --repo Homebrew/homebrew-core` (provenance);
 #   then pours EXACTLY those verified files (`brew install <file>`, no upgrades); their dependencies come through
@@ -92,21 +93,24 @@ case "${1:-}" in
   *) die "use: install <pins> | verify-keg <name> <version> <bottle>" ;;
 esac
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "macOS arm64 only"
-[ "$(sw_vers -productVersion | cut -d. -f1)" = 15 ] || die "the pins are for arm64_sequoia (macOS 15)"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 files=""
-while read -r name ver rebuild sha; do
+osmajor_here=$(sw_vers -productVersion | cut -d. -f1) || die "sw_vers failed"
+while read -r name ver rebuild sha tag osmajor extra; do
   case "$name" in ''|'#'*) continue ;; esac
+  [ -n "${osmajor:-}" ] && [ -z "${extra:-}" ] || die "$name: pin line needs exactly: name version rebuild sha256 bottle-tag os-major"
+  case "$tag" in arm64_*) ;; *) die "$name: bottle tag $tag is not an arm64 tag" ;; esac
+  [ "$osmajor_here" = "$osmajor" ] || die "$name: the pins are for $tag (macOS $osmajor), this host is macOS $osmajor_here"
   got=$(brew info --json=v2 "$name" | /usr/bin/python3 -c '
 import json, sys
 f = json.load(sys.stdin)["formulae"][0]; b = f["bottle"]["stable"]
-print(f["versions"]["stable"], f.get("revision", 0), b.get("rebuild", 0), b["files"]["arm64_sequoia"]["sha256"])') || die "$name: no formula data"
+print(f["versions"]["stable"], f.get("revision", 0), b.get("rebuild", 0), b["files"][sys.argv[1]]["sha256"])' "$tag") || die "$name: no formula data for $tag"
   [ "$got" = "$ver 0 $rebuild $sha" ] || die "$name: formula data '$got' is not the pin '$ver 0 $rebuild $sha'"
-  brew fetch --bottle-tag=arm64_sequoia "$name" > /dev/null || die "$name: fetch failed"
-  f=$(brew --cache --bottle-tag=arm64_sequoia "$name") || die "$name: no cache path"
+  brew fetch --bottle-tag="$tag" "$name" > /dev/null || die "$name: fetch failed"
+  f=$(brew --cache --bottle-tag="$tag" "$name") || die "$name: no cache path"
   [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$sha" ] || die "$name: fetched bottle is not the pinned SHA-256"
   gh attestation verify "$f" --repo Homebrew/homebrew-core > /dev/null || die "$name: attestation not verified"
-  echo "$name $ver rebuild $rebuild bottle $sha: pinned, fetched, attested"
+  echo "$name $ver rebuild $rebuild $tag bottle $sha: pinned, fetched, attested"
   files="$files $name|$ver|$f"
 done < "$PINS"
 for e in $files; do

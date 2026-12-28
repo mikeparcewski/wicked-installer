@@ -1,4 +1,5 @@
 # T7, T8, T9 for wicked-installer 0.11.10 on clean GitHub-hosted runners.
+# ALTERNATIVE (macOS 26): pack and T7/T8 on macos-26 arm64 (claim: "T7/T8 on macOS 26"); macOS jobs run one at a time.
 # Lives ONLY on the throwaway branch `test/0.11.10-hosted` (never merged, deleted after collection).
 # Runs on the push of that branch only: no manual dispatch, no tag, no npm publish, no secrets, read-only token,
 # GitHub-hosted runners only. The package is built from commit ca51c417 itself and must equal the local slot's
@@ -18,11 +19,11 @@ env:
   RUN_NODE: '22.12.0'       # what users run: Crew's floor (engines.node >=22.12.0)
 jobs:
   pack:   # macOS arm64 only to reach the native /usr/bin/python3 with the system zlib (1.2.12) used by the slot
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     defaults:
       run:
-        shell: /bin/bash -eo pipefail {0}    # the image's bash 3.2 (Homebrew's bash is not on macos-15)
+        shell: /bin/bash -eo pipefail {0}    # the image's bash 3.2 (Homebrew's bash is not on the macOS images)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { ref: '${{ env.SOURCE_COMMIT }}', persist-credentials: false, path: src }
@@ -66,13 +67,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
 
-  macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8; each part on a fresh runner
+  macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8 on macOS 26; each part on a fresh runner
     needs: pack
     strategy:
       fail-fast: false
+      max-parallel: 1          # at most one macOS runner at a time (capacity)
       matrix:
         part: [t7-names, t7-picker, t8-fault, t8-over-crew]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
