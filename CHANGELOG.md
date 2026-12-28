@@ -5,6 +5,19 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.10] - RELEASE-DATE
+
+One repair. Nothing else changes from 0.11.9.
+
+### Fixed
+
+- **Everything you choose is now in the plan, whatever the order.** If you chose a product that needs another one, and
+  also chose that other one, the second could be left out. In the custom list, Studio with Crew left out Crew. With
+  several names after `install`, it depended on their order: `wicked-crew wicked-garden` left out Garden.
+
+**If you chose several products with 0.11.9 or older:** run `npx wicked-installer@latest status` to see what is installed, then
+install what is missing, for example `npx wicked-installer@latest install wicked-crew`.
+
 ## [0.11.9] - 2026-12-17
 
 Includes #125, #126, #127, #129 (addressing #128) and the cross-spawn lockfile bump #124. Published to npm `latest`.
