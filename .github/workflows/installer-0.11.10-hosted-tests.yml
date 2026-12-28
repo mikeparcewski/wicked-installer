@@ -61,7 +61,7 @@ jobs:
           s=$(shasum -a 256 final/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
           test "$s" = 137ab5ca6622a2dbe90a568b2d18326d1b09b11993cf6fceb92f4b7fc5822abe
           mkdir in
-          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh runner-manifest.txt in/
+          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh harness/hosted/brew-pinned.sh harness/hosted/brew-pins.txt runner-manifest.txt in/
           sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
@@ -82,34 +82,18 @@ jobs:
       - name: preflight every tool this job calls
         shell: /bin/bash -eo pipefail {0}
         run: /bin/bash in/preflight-tools.sh test-macos
-      - name: bash 5 from Homebrew (pinned version and bottle, attested, recorded)
+      - name: bash 5 and its libraries from Homebrew (pinned, attested, the verified bottles poured, kegs compared)
         shell: /bin/bash -eo pipefail {0}
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-          HOMEBREW_NO_ANALYTICS: '1'
           GH_TOKEN: ${{ github.token }}
-          BASH_VERSION_PIN: '5.3.20'
-          BASH_BOTTLE_SHA256: 753bdd9943047829a2f8469ed2d29fc71d0de5572df2a6d0e7b3f30be71ae937   # arm64_sequoia, formulae.brew.sh
         run: |
-          set -u
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
-          info=$(brew info --json=v2 bash)
-          v=$(printf '%s' "$info" | /usr/bin/python3 -c 'import json,sys;f=json.load(sys.stdin)["formulae"][0];print(f["versions"]["stable"], f.get("revision",0))')
-          test "$v" = "$BASH_VERSION_PIN 0"
-          s=$(printf '%s' "$info" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin)["formulae"][0]["bottle"]["stable"]["files"]["arm64_sequoia"]["sha256"])')
-          test "$s" = "$BASH_BOTTLE_SHA256"
-          brew fetch --force-bottle --bottle-tag=arm64_sequoia bash
-          f=$(brew --cache --bottle-tag=arm64_sequoia bash)
-          test "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$BASH_BOTTLE_SHA256"
-          gh attestation verify "$f" --repo Homebrew/homebrew-core
-          brew install bash
+          /bin/bash in/brew-pinned.sh install in/brew-pins.txt
           B5="$(brew --prefix)/bin/bash"
+          case "$("$B5" --version | head -1)" in "GNU bash, version 5.3.20("*) ;; *) echo "bash version mismatch"; exit 1;; esac
           real=$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$B5")
-          case "$("$B5" --version | head -1)" in "GNU bash, version $BASH_VERSION_PIN("*) ;; *) echo "bash version mismatch"; exit 1;; esac
           codesign --verify --strict "$real"
           "$B5" -c 'shopt -s inherit_errexit'
-          echo "bash5 $real sha256 $(shasum -a 256 "$real" | cut -d' ' -f1) bottle $BASH_BOTTLE_SHA256"
+          echo "bash5 $real sha256 $(shasum -a 256 "$real" | cut -d' ' -f1)"
       - name: run ${{ matrix.part }}
         timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
         env: { SKIP_NODE: '1' }

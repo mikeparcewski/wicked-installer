@@ -5,9 +5,10 @@
 set -u
 role=${1:?role}
 case "$role" in
-  pack-macos) tools="bash:/bin/bash node npm git python3:/usr/bin/python3 openssl shasum tar find xargs awk sort cmp diff sed mktemp uname sw_vers cp perl" ;;
-  test-macos) tools="bash:/bin/bash brew gh codesign node npm npx curl expect:/usr/bin/expect perl sed find sort xargs shasum launchctl sw_vers uname cmp grep tar mktemp id tr cut head" ;;
-  test-linux) tools="bash:/bin/bash node npm npx curl perl sed find sort xargs shasum sha256sum file stat sudo install kubectl id grep cmp mktemp uname tr cut head" ;;
+  # Each list = the commands that this job's run lines and scripts call (checked by grep against the scripts).
+  pack-macos) tools="bash:/bin/bash node npm git python3:/usr/bin/python3 openssl shasum tar find xargs awk sort cmp diff sed mktemp uname sw_vers cp perl cut wc tr mkdir rm cat head grep" ;;
+  test-macos) tools="bash:/bin/bash python3:/usr/bin/python3 brew gh codesign otool install_name_tool file node npm npx curl expect:/usr/bin/expect perl sed find sort xargs shasum launchctl sw_vers uname cmp grep tar mktemp id tr cut head seq sleep date tee cat rm ls wc mkdir cp awk env kill chmod" ;;
+  test-linux) tools="bash:/bin/bash sh dirname node npm npx curl perl sed find sort xargs shasum sha256sum file stat sudo install kubectl id grep cmp mktemp uname tr cut head seq sleep date tee cat rm ls wc mkdir cp awk env kill chmod" ;;
   *) echo "unknown role $role"; exit 2 ;;
 esac
 missing=""
