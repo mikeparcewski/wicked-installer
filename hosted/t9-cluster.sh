@@ -79,6 +79,71 @@ k3s_start() {              # first sudo of the script, only after 01 passed
 }
 check 02-k3s-start k3s_start
 
+# wicked-core imports its floor image into k3s with `k3s ctr --namespace k8s.io images import` as the runner user:
+# the loader must be on the PATH crew uses and the user needs the k3s containerd socket (wicked-core README "Kubernetes
+# on Linux"). Throwaway runner only: the socket's actual path and owner are checked first, the runner user gets a scoped
+# ACL (never a group or mode change), and the original owner, mode and ACL are restored at the end (07, and on exit).
+# access-diag.txt (published): fixed words and yes/no only.
+SOCK=/run/k3s/containerd/containerd.sock
+ACL_PIN=2.3.2-1build1.1                   # Ubuntu 24.04 (noble-updates) acl, only if the image lacks getfacl/setfacl
+ACL_SAVED=$WORK/k3s-acl.saved            # outside $OUT: never uploaded
+ACL_PATHS=("$SOCK" /run/k3s/containerd /run/k3s)
+AD=$OUT/access-diag.txt
+restore_k3s_access() {
+  [ -s "$ACL_SAVED" ] || return 0
+  sudo setfacl --restore="$ACL_SAVED" || return 1
+  local now; now=$(sudo getfacl -p -n "${ACL_PATHS[@]}") || return 1
+  [ "$now" = "$(cat "$ACL_SAVED")" ] || return 1
+  rm -f "$ACL_SAVED"
+}
+trap 'restore_k3s_access || echo "k3s access NOT restored" | tee -a "$LOG"' EXIT
+k3s_access() {
+  local me owner link
+  ad() { echo "$*" >> "$AD"; }
+  no() { ad "failed-check $1"; echo "$2"; exit 1; }
+  : > "$AD"
+  me=$(id -un) || exit 1
+  # Prerequisites: sudo (as in 02), the socket k3s created, and getfacl/setfacl (installed pinned only if missing).
+  if command -v setfacl > /dev/null && command -v getfacl > /dev/null; then ad "acl-tools-before yes"
+  else
+    ad "acl-tools-before no"
+    command -v apt-get > /dev/null || no acl-no-apt "getfacl/setfacl missing and no apt-get"
+    sudo apt-get install -y --no-install-recommends "acl=$ACL_PIN" > /dev/null || no acl-install "pinned acl=$ACL_PIN did not install"
+    [ "$(dpkg-query -W -f='${Version}' acl 2>/dev/null)" = "$ACL_PIN" ] || no acl-version "acl is not the pinned $ACL_PIN"
+    ad "acl-installed-pinned yes"
+  fi
+  command -v setfacl > /dev/null && command -v getfacl > /dev/null || no acl-tools "getfacl/setfacl still missing"
+  sudo test -S "$SOCK" || no socket-present "no containerd socket at $SOCK"
+  ad "socket-present yes"
+  owner=$(sudo stat -c '%U:%G %a' "$SOCK") || no socket-stat "cannot stat $SOCK"
+  echo "socket owner and mode before: $owner"
+  [ "${owner%% *}" = root:root ] || no socket-owner-root "unexpected socket owner ${owner%% *}"
+  ad "socket-owner-root yes"
+  # Save socket and parent directories' ACL, owner and group (getfacl -p keeps absolute names), then grant the user.
+  sudo getfacl -p -n "${ACL_PATHS[@]}" | tee "$ACL_SAVED" > /dev/null || no acl-save "cannot save the current ACL"
+  [ -s "$ACL_SAVED" ] || no acl-save "empty ACL save"
+  for d in /run/k3s /run/k3s/containerd; do sudo setfacl -m "u:$me:x" "$d" || no acl-grant-dir "setfacl on $d failed"; done
+  sudo setfacl -m "u:$me:rw" "$SOCK" || no acl-grant-socket "setfacl on the socket failed"
+  [ "$(sudo stat -c '%U:%G' "$SOCK")" = root:root ] || no socket-owner-kept "socket owner changed"
+  ad "acl-granted yes"
+  # The loader: ~/.local/bin may not exist yet (01 creates only ~/.local/k3s/bin); never replace another k3s.
+  if [ -d "$HOME/.local/bin" ]; then ad "local-bin-existed yes"; else ad "local-bin-existed no"; mkdir -p "$HOME/.local/bin" || no local-bin "cannot create ~/.local/bin"; fi
+  if [ -e "$HOME/.local/bin/k3s" ] || [ -L "$HOME/.local/bin/k3s" ]; then
+    link=$(readlink "$HOME/.local/bin/k3s" 2>/dev/null || true)
+    [ "$link" = "$K3S" ] || no k3s-link-other "a different k3s is already at ~/.local/bin/k3s; not replaced"
+    ad "k3s-link already-ours"
+  else
+    ln -s "$K3S" "$HOME/.local/bin/k3s" || no k3s-link "cannot link k3s into ~/.local/bin"
+    ad "k3s-link created"
+  fi
+  [ "$(command -v k3s)" = "$HOME/.local/bin/k3s" ] || no k3s-first-on-path "another k3s comes first on the PATH"
+  ad "k3s-first-on-path yes"
+  k3s ctr --namespace k8s.io images ls -q > /dev/null || no ctr-as-user "the runner user cannot use the k3s containerd socket"
+  ad "ctr-as-user yes"
+  echo "k3s loader on PATH; runner user can import into k8s.io"
+}
+check 02b-k3s-loader-and-socket-access k3s_access
+
 installer() {
   echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c - || exit 1
   npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
@@ -111,8 +176,22 @@ live() {
     echo "cluster-timeout $(n '^wicked-core cluster install did not finish')"
     echo "cluster-no-kubectl $(n '^No local Kubernetes yet')"
     echo "crew-pending $(n "^Installed, but Wicked Crew can't run jobs yet")"
+    echo "cluster-partial-line $(n "^Crew's part of the local Kubernetes cluster was NOT installed")"
+    echo "cluster-named-failed $(n 'cluster you named (WICKED_K8S_ADMIN_CONTEXT) was not installed')"
+    echo "not-done $(n "^Not done: crew's part")"
+    # wicked-core's fixed stage phrases (counts only), in the order its install runs them.
+    local p
+    for p in "manifest-not-applied|agent-sandbox manifest did not apply" "controller-not-available|controller did not become available" \
+             "admission-not-enforced|admission policy did not enforce" "no-image-builder|an image builder is required" \
+             "k3s-loader-not-found|image loader was not found" "image-save-failed|image save -o" "image-import-failed|image.tar failed:" \
+             "pids-probe|pids-limit probe" "not-single-node|single-node local cluster" \
+             "cannot-hold-seats|cannot hold governed seats" "undone-cleanly|nothing of this daemon was left"; do
+      echo "engine-stage ${p%%|*} $(grep -cF "${p#*|}" "$OUT/live.txt" || true)"
+    done
+    if command -v k3s > /dev/null; then echo "k3s-on-path yes"; else echo "k3s-on-path no"; fi
+    # Codes: bare snake_case words, also when followed by ':' (the engine writes "image_unavailable: ...").
     grep -E "^(Kubernetes for crew|wicked-core cluster install)" "$OUT/live.txt" \
-      | perl -ne 'print "code $1\n" while /(?<![\/\w.@=:-])([a-z]+(?:_[a-z]+)+)(?![\w\/.@=:-])/g' | sort -u | head -20 || true
+      | perl -ne 'print "code $1\n" while /(?<![\/\w.@=:-])([a-z]+(?:_[a-z]+)+)(?![\w\/.@=-])/g' | sort -u | head -20 || true
     if [ -L "$e" ]; then echo "estate-symlink yes"; else echo "estate-symlink no"; fi
     if [ -x "$e" ]; then echo "estate-executable yes"; else echo "estate-executable no"; fi
     [ ! -e "$e" ] || f=$(file "$e") || f=""
@@ -131,4 +210,9 @@ again() {
   [ "$(grep -c '^Kubernetes for crew is not ready' "$OUT/again.txt")" = 0 ] || exit 1
 }
 check 06-second-run-already again
+restore() {
+  restore_k3s_access || { echo "restore-ok no" >> "$AD"; echo "the k3s socket's owner, mode or ACL differs from before"; exit 1; }
+  echo "restore-ok yes" >> "$AD"; sudo stat -c '%U:%G %a' "$SOCK"
+}
+check 07-restore-k3s-access restore
 echo "ALL PASSED" | tee -a "$LOG"
