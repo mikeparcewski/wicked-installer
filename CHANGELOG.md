@@ -5,7 +5,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.10] - RELEASE-DATE
+## [0.11.10] - 2026-12-29
 
 Two repairs, and a note on a known limit in the install guide. Nothing else changes from 0.11.9.
 
