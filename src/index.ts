@@ -490,9 +490,13 @@ export function gardenStep(productIds: string[], flags: Pick<DispatchFlags, "dry
  */
 export interface CrewSteps { gardenFailed: boolean; clusterFailed: boolean; clusterRequested: boolean }
 
-/** The line that says what a failed cluster step leaves: what was installed, what was not, what to do. */
-export const CLUSTER_PARTIAL_LINE = "Crew's part of the local Kubernetes cluster was NOT installed. The products above were installed, " +
-  "but Wicked Crew can't run governed jobs until it is: fix the reason above, then run `npx wicked-installer install wicked-crew` again.";
+/** The line that says what a failed cluster step leaves undone and what to do (the summary above says what was installed). */
+export const CLUSTER_PARTIAL_LINE = "Crew's part of the local Kubernetes cluster was NOT installed, so Wicked Crew can't run governed jobs yet. " +
+  "Fix the reason above, then run `npx wicked-installer install wicked-crew` again.";
+
+/** The closing line when crew's part of the cluster failed on a cluster the installer picked: never "Done!". */
+export const CLUSTER_NOT_DONE_LINE = "\nNot done: crew's part of the local Kubernetes cluster was not installed (see above). " +
+  "Wicked Crew can't run governed jobs until it is.";
 
 /** After the products are in place, before readiness: crew's garden (B3), then crew's part of the local cluster. */
 export function crewSteps(
@@ -510,7 +514,10 @@ export function crewSteps(
   if (clusterFailed) console.log(`${chalk.red(`\n${k.message}`)}\n${chalk.yellow(CLUSTER_PARTIAL_LINE)}`);
   else if (k.action === "skipped") console.log(chalk.yellow(`\n${k.message}`));
   else if (k.message) console.log(chalk.dim(`\n${k.message}`));
-  const clusterRequested = !flags.dryRun && productIds.includes("wicked-crew") && (env.WICKED_K8S_ADMIN_CONTEXT ?? "").trim() !== "";
+  // Requested = the operator named the cluster AND the installer actually ran crew's part of it (a failed or completed
+  // `wicked-core cluster install`); a skip, a guessed context or a dry run never counts.
+  const attempted = k.action === "failed" || k.action === "installed";
+  const clusterRequested = attempted && !flags.dryRun && productIds.includes("wicked-crew") && (env.WICKED_K8S_ADMIN_CONTEXT ?? "").trim() !== "";
   return { gardenFailed, clusterFailed, clusterRequested };
 }
 
@@ -547,8 +554,13 @@ export function finishRun(
       : `\n${o.failures + (mode === "direct" && crewFailed ? 1 : 0)} installation(s) failed. Check output above for details.`;
     console.log(chalk.red(head));
     // A failed host (say, Claude Code's plugin registration) need not stop Studio: say so when crew is ready.
-    if (mode === "scripts" && !o.flags.dryRun && o.crewState === "ready" && !crewFailed) console.log(`${chalk.green("Wicked Crew is ready all the same. Start Wicked Studio:")}\n${startStudioLines()}`);
+    if (mode === "scripts" && !o.flags.dryRun && o.crewState === "ready" && !crewFailed && !o.crew.clusterFailed) console.log(`${chalk.green("Wicked Crew is ready all the same. Start Wicked Studio:")}\n${startStudioLines()}`);
     return 1;
+  }
+  // A failed cluster step the operator did not name stays exit 0, but the run is not done, whatever readiness says.
+  if (o.crew.clusterFailed && !o.flags.dryRun) {
+    console.log(chalk.yellow(CLUSTER_NOT_DONE_LINE));
+    return 0;
   }
   console.log(doneLine(o.flags, o.pending, o.crewState));
   return 0;

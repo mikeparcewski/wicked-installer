@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { crewSteps, crewStepsFailed, finishRun, CLUSTER_PARTIAL_LINE } = await import("../dist/index.js");
+const { crewSteps, crewStepsFailed, finishRun, CLUSTER_PARTIAL_LINE, CLUSTER_NOT_DONE_LINE } = await import("../dist/index.js");
 
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 function captureLog(fn) {
@@ -52,7 +52,7 @@ test("crewSteps keeps the cluster result: a refusal is clusterFailed, printed wi
   assert.match(out, /refused the default cluster: image_unavailable/);
   assert.ok(out.includes(CLUSTER_PARTIAL_LINE), out);
   assert.match(CLUSTER_PARTIAL_LINE, /NOT installed/);
-  assert.match(CLUSTER_PARTIAL_LINE, /products above were installed/);
+  assert.doesNotMatch(CLUSTER_PARTIAL_LINE, /were installed|products above/, "the summary says what was installed, never this line");
   assert.match(CLUSTER_PARTIAL_LINE, /npx wicked-installer install wicked-crew/);
   assert.equal(crewStepsFailed(r), true);
 });
@@ -74,6 +74,40 @@ test("crewSteps: the cluster is requested only when named, for crew, outside a d
   assert.equal(steps({ action: "not-needed", message: "" }, { ids: ["wicked-garden"] }).r.clusterRequested, false);
   const advisory = steps(REFUSED, { env: UNNAMED }).r;
   assert.equal(crewStepsFailed(advisory), false, "a cluster the installer picked itself stays advisory");
+  // Named, but nothing was attempted (a skip): not requested.
+  assert.equal(steps(SKIPPED).r.clusterRequested, false);
+  assert.equal(steps({ action: "skipped", message: "Kubernetes for crew: the installer chose the x context by its name" }).r.clusterRequested, false);
+  // Named and attempted: requested, whether it failed or succeeded.
+  assert.equal(steps(INSTALLED).r.clusterRequested, true);
+  assert.equal(steps(TIMEOUT).r.clusterRequested, true);
+});
+
+// Forced contradictory inputs: whatever readiness claims, a failed cluster step never ends with "Done!".
+test("finishRun: no false Done! for contradictory inputs, in every path", () => {
+  const advisory = steps(REFUSED, { env: UNNAMED }).r;
+  const ok = steps(INSTALLED).r;
+  for (const mode of ["scripts", "legacy", "direct"]) {
+    // clusterFailed (advisory) with crew "ready" and nothing pending: not done, no Studio start line.
+    const a = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: advisory, pending: 0, crewState: "ready" }));
+    assert.equal(a.r, 0, mode);
+    assert.doesNotMatch(a.out, /Done!|Start Wicked Studio|ready all the same/, mode);
+    assert.ok(a.out.includes(CLUSTER_NOT_DONE_LINE.trim()), mode);
+    // clusterFailed with crew "absent" and nothing pending: still not done.
+    const b = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: advisory, pending: 0, crewState: "absent" }));
+    assert.doesNotMatch(b.out, /Done!/, mode);
+    // No cluster failure, but pending > 0 with crew "ready": no Done!.
+    const c = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: ok, pending: 2, crewState: "ready" }));
+    assert.equal(c.r, 0, mode);
+    assert.doesNotMatch(c.out, /Done!/, mode);
+    assert.match(c.out, /2 capability\(ies\) are pending/, mode);
+    // No cluster failure, crew "pending" but a pending count of 0: no Done!.
+    const d = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: ok, pending: 0, crewState: "pending" }));
+    assert.doesNotMatch(d.out, /Done!/, mode);
+  }
+  // scripts: a failed host with crew "ready" but the cluster step failed (advisory): no "ready all the same".
+  const e = captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: advisory, pending: 0, crewState: "ready" }));
+  assert.equal(e.r, 1);
+  assert.doesNotMatch(e.out, /ready all the same|Done!/);
 });
 
 for (const mode of ["scripts", "legacy", "direct"]) {
@@ -89,7 +123,7 @@ for (const mode of ["scripts", "legacy", "direct"]) {
     const crew = steps(REFUSED, { env: UNNAMED }).r;
     const { r, out } = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew, pending: 1, crewState: "pending" }));
     assert.equal(r, 0);
-    assert.match(out, /Installed, but Wicked Crew can't run jobs yet/);
+    assert.match(out, /Not done: crew's part of the local Kubernetes cluster was not installed/);
     assert.doesNotMatch(out, /Done!/);
   });
 

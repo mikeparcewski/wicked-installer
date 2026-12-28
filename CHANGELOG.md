@@ -20,7 +20,7 @@ install what is missing, for example `npx wicked-installer@latest install wicked
 
 - **A failed cluster step for Crew is no longer reported as success.** When wicked-core refused to set up, or did not
   finish setting up, Crew's part of your local Kubernetes cluster, the run still ended normally. It now says that
-  Crew's part was not installed, that the other products were, and how to try again. If you named the cluster with
+  Crew's part was not installed and how to try again, and never ends with "Done!". If you named the cluster with
   `WICKED_K8S_ADMIN_CONTEXT`, the run also ends with an error (exit 1). A cluster step that is skipped (no kubectl, a
   cluster that is not ready, a dry run) still ends normally.
 
