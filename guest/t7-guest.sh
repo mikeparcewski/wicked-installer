@@ -142,7 +142,8 @@ if [ "$PART" = names ]; then
       sleep 2
     done
     [ "$up" = 1 ] || { echo "daemon did not answer"; exit 1; }
-    node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (j.studioBundle == null) { console.error("no studioBundle"); process.exit(1) } console.log("crew", j.crew, "studioBundle", JSON.stringify(j.studioBundle))' "$OUT/diagnostics.json" || exit 1
+    # Crew reports both under `components` (GET /api/v1/diagnostics: components.crew, components.studioBundle).
+    node -e 'const c=JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).components; if (c == null || c.studioBundle == null) { console.error("no components.studioBundle"); process.exit(1) } console.log("crew", c.crew, "studioBundle", JSON.stringify(c.studioBundle))' "$OUT/diagnostics.json" || exit 1
     local code; code=$(curl -sS -o "$OUT/studio.html" -w '%{http_code}' http://127.0.0.1:7701/) || exit 1
     [ "$code" = 200 ] || { echo "Studio page answered $code"; exit 1; }
     [ -s "$OUT/studio.html" ] || exit 1

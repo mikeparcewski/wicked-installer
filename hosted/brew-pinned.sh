@@ -5,7 +5,8 @@
 #
 # install: for every line "name version rebuild sha256" of <pins-file> (today: bash only):
 #   1. the formula's API data says exactly that version, revision 0, bottle rebuild and arm64_sequoia SHA-256;
-#   2. `brew fetch --force-bottle --bottle-tag=arm64_sequoia` and the fetched file's SHA-256 = the pin;
+#   2. `brew fetch --bottle-tag=arm64_sequoia` (a bottle fetch; brew refuses it with --force-bottle) and the
+#      fetched file's SHA-256 = the pin;
 #   3. `gh attestation verify <file> --repo Homebrew/homebrew-core` (provenance);
 #   then pours EXACTLY those verified files (`brew install <file>`, no upgrades); their dependencies come through
 #   Homebrew's normal verification (bottle SHA-256 from the formula data) and are LOGGED, not pinned: each library
@@ -101,7 +102,7 @@ import json, sys
 f = json.load(sys.stdin)["formulae"][0]; b = f["bottle"]["stable"]
 print(f["versions"]["stable"], f.get("revision", 0), b.get("rebuild", 0), b["files"]["arm64_sequoia"]["sha256"])') || die "$name: no formula data"
   [ "$got" = "$ver 0 $rebuild $sha" ] || die "$name: formula data '$got' is not the pin '$ver 0 $rebuild $sha'"
-  brew fetch --force-bottle --bottle-tag=arm64_sequoia "$name" > /dev/null || die "$name: fetch failed"
+  brew fetch --bottle-tag=arm64_sequoia "$name" > /dev/null || die "$name: fetch failed"
   f=$(brew --cache --bottle-tag=arm64_sequoia "$name") || die "$name: no cache path"
   [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$sha" ] || die "$name: fetched bottle is not the pinned SHA-256"
   gh attestation verify "$f" --repo Homebrew/homebrew-core > /dev/null || die "$name: attestation not verified"
