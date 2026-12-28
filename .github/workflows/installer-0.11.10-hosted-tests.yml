@@ -82,7 +82,7 @@ jobs:
       - name: preflight every tool this job calls
         shell: /bin/bash -eo pipefail {0}
         run: /bin/bash in/preflight-tools.sh test-macos
-      - name: bash 5 and its libraries from Homebrew (pinned, attested, the verified bottles poured, kegs compared)
+      - name: bash 5 from Homebrew (bash pinned and attested, that exact bottle poured and compared; its libraries logged)
         shell: /bin/bash -eo pipefail {0}
         env:
           GH_TOKEN: ${{ github.token }}

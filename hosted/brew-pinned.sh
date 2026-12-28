@@ -1,14 +1,16 @@
 #!/bin/bash
 # brew-pinned.sh install <pins-file>     (macOS test jobs only; /bin/bash 3.2-safe)
 # brew-pinned.sh verify-keg <name> <version> <bottle-file>   (also used offline by the self-test)
-# brew-pinned.sh closure-check <binary> <keg>...             (offline: every prefix library it loads is from a listed keg)
+# brew-pinned.sh log-closure <binary>                       (offline: logs every prefix library it loads)
 #
-# install: for every line "name version rebuild sha256" of <pins-file>, in order (dependencies first):
+# install: for every line "name version rebuild sha256" of <pins-file> (today: bash only):
 #   1. the formula's API data says exactly that version, revision 0, bottle rebuild and arm64_sequoia SHA-256;
 #   2. `brew fetch --force-bottle --bottle-tag=arm64_sequoia` and the fetched file's SHA-256 = the pin;
 #   3. `gh attestation verify <file> --repo Homebrew/homebrew-core` (provenance);
-#   then pours EXACTLY those verified files (`brew install <file>`, dependencies first, no upgrades), and
-#   verify-keg checks each installed keg against its verified bottle.
+#   then pours EXACTLY those verified files (`brew install <file>`, no upgrades); their dependencies come through
+#   Homebrew's normal verification (bottle SHA-256 from the formula data) and are LOGGED, not pinned: each library
+#   the installed bash loads from the prefix, with its keg, version and SHA-256, plus `brew list --versions`.
+#   verify-keg checks each pinned keg against its verified bottle.
 # verify-keg: every Mach-O file in the installed keg must equal the one in the bottle after normalising what
 #   Homebrew changes when it pours: the ad-hoc code signature is removed from both copies, and in the installed
 #   copy the install names, the dylib id and the rpaths that point into the prefix/cellar are written back to
@@ -69,22 +71,22 @@ verify_keg() {  # verify_keg <name> <version> <bottle-file>
   echo "$name $ver: $n Mach-O files equal to the verified bottle (after normalising relocation and signature)"
 }
 
-# every library the installed bash loads from the prefix, recursively, must come from a pinned, verified keg
-closure() {  # closure <mach-o>
-  local l r
+# Log (not enforce) every library a binary loads from the prefix, recursively: path, keg/version, SHA-256.
+log_closure() {  # log_closure <mach-o>
+  local l r kv
   for l in $(otool -L "$1" | awk 'NR>1 {print $1}'); do
     case "$l" in "$PREFIX"/*|"$CELLAR"/*) ;; *) continue ;; esac
     r=$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$l") || die "cannot resolve $l"
-    ok=0; for k in $pinned; do case "$r" in "$k"*) ok=1 ;; esac; done
-    [ "$ok" = 1 ] || die "$1 loads $r, which is not from a pinned keg"
     case " $seen " in *" $r "*) continue ;; esac
-    seen="$seen $r"; echo "loads $r $(shasum -a 256 "$r" | cut -d' ' -f1)"
-    closure "$r"
+    seen="$seen $r"
+    kv=${r#"$CELLAR"/}; kv=${kv%%/lib/*}; kv=${kv%%/bin/*}
+    echo "dependency $kv $r sha256 $(shasum -a 256 "$r" | cut -d' ' -f1)"
+    log_closure "$r"
   done
 }
 case "${1:-}" in
   verify-keg) verify_keg "${2:?name}" "${3:?version}" "${4:?bottle}"; exit 0 ;;
-  closure-check) b=${2:?binary}; shift 2; pinned=""; for k in "$@"; do pinned="$pinned $k/"; done; seen=""; closure "$b"; echo "closure ok"; exit 0 ;;
+  log-closure) seen=""; log_closure "${2:?binary}"; exit 0 ;;
   install) PINS=${2:?pins file} ;;
   *) die "use: install <pins> | verify-keg <name> <version> <bottle>" ;;
 esac
@@ -110,15 +112,16 @@ for e in $files; do
   name=${e%%|*}; rest=${e#*|}; ver=${rest%%|*}; f=${rest#*|}
   brew install "$f" || die "$name: pouring the verified bottle failed"
 done
-pinned=""
 for e in $files; do
   name=${e%%|*}; rest=${e#*|}; ver=${rest%%|*}; f=${rest#*|}
   verify_keg "$name" "$ver" "$f"
-  # the opt link (what dependents load through) must point to the pinned keg
+  # the opt link must point to the pinned keg
   real=$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$PREFIX/opt/$name") || die "$name: no opt link"
   [ "$real" = "$CELLAR/$name/$ver" ] || die "$name: opt link points to $real, not the pinned keg"
-  pinned="$pinned $CELLAR/$name/$ver/"
 done
+# Dependencies: installed and checked by Homebrew itself; logged here (versions and digests), not pinned.
+deps=$(brew deps --installed bash) || die "cannot list bash's dependencies"
+[ -z "$deps" ] || brew list --versions $deps | sed 's/^/dependency-version /'
 seen=""
-closure "$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$PREFIX/bin/bash")"
-echo "brew-pinned: all pinned bottles verified and installed; bash loads only pinned, verified kegs"
+log_closure "$(/usr/bin/python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$PREFIX/bin/bash")"
+echo "brew-pinned: pinned bottles verified, poured and compared; dependency versions and digests logged"

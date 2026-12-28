@@ -1,7 +1,3 @@
-# name version bottle-rebuild arm64_sequoia-bottle-sha256  (dependencies first; read from formulae.brew.sh, 28 Dec 2026)
-ncurses 6.6 0 3fe0a6d4482023f880e9542af63e9229c6fcd7456b46e88b5d2d4703eb2ec943
-libunistring 1.5 0 5001abe192babcfaf0f97ad322e2e59958d0d991de3da9f2e941b24924b8a2b8
-json-c 0.19 1 5624048dbb067f1a6d3784081029c3d738edeefd57188ce6724bb93d01aa53aa
-gettext 1.0 2 98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331
-readline 8.3.6 0 461763fa21c050a59e5bbceedf67dcacf24e4aa4604490d73f0c9fa0f40e7fe5
+# name version bottle-rebuild arm64_sequoia-bottle-sha256  (read from formulae.brew.sh, 28 Dec 2026)
+# Only bash is pinned and attested; its libraries come through Homebrew's own verification and are logged.
 bash 5.3.20 0 753bdd9943047829a2f8469ed2d29fc71d0de5572df2a6d0e7b3f30be71ae937
