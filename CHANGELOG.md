@@ -20,10 +20,11 @@ install what is missing, for example `npx wicked-installer@latest install wicked
 
 ### Known limits
 
-- When you choose several products at once, a product can be installed before one it needs: Garden before Vault, or
-  Crew before Garden or Estate. If one of them then fails, the run carries on and you can be left with a partial install.
-  To avoid this, name only the product you want and let the installer add what it needs, or install the needed product
-  first in a run of its own (Vault before Garden; Garden and Estate before Crew).
+- When you choose several products at once, they are installed one after another. A product can come before one it
+  needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can
+  then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure,
+  install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install
+  the rest.
 
 ## [0.11.9] - 2026-12-17
 
