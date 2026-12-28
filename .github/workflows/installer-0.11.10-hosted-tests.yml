@@ -14,12 +14,12 @@ concurrency:
   cancel-in-progress: false
 env:
   SOURCE_COMMIT: ca51c417e8e9f71fc1026fb8108dfdf87d8ec6b0   # the 0.11.10 draft
-  PACK_NODE: '26.15.0'      # the slot packed with Node 26.15.0 and npm 11.21.3; same tools, same bytes
+  PACK_NODE: '26.15.0'      # the slot packed with Node 26.15.0 and npm 11.21.3; same tar, gzip re-encoded with system zlib
   RUN_NODE: '22.12.0'       # what users run: Crew's floor (engines.node >=22.12.0)
 jobs:
-  pack:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  pack:   # macOS arm64 only to reach the native /usr/bin/python3 with the system zlib (1.2.12) used by the slot
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { ref: '${{ env.SOURCE_COMMIT }}', persist-credentials: false, path: src }
@@ -32,8 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = Linux
-          test "$(uname -m)" = x86_64
+          test "$RUNNER_OS" = macOS
+          test "$(uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           test "$(node --version)" = "v$PACK_NODE"
           test "$(npm --version)" = 11.21.3
@@ -41,18 +41,25 @@ jobs:
           npm run build
           npm pack --ignore-scripts --json > ../pack.json
           test -f wicked-installer-0.11.10.tgz
-      - name: equal to the slot's package (count, names, hashes, version, integrity, archive sha256)
-        # Both manifests are sorted by path in the C locale at compare time (run 52360299236 failed on line order only).
-        run: bash harness/hosted/compare-pack.sh src/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt pack.json
-      - name: inputs for the parts
+      - name: npm SRI of the emitted archive, its exact tar, then (if needed) re-encode with the system zlib
         run: |
           set -euo pipefail
-          s=$(sha256sum src/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
+          mkdir final
+          "$(brew --prefix)/bin/bash" harness/hosted/reencode-pack.sh src/wicked-installer-0.11.10.tgz pack.json harness/hosted/slot.env final/wicked-installer-0.11.10.tgz
+      - name: final archive equals the slot's (count, names, hashes, version, integrity, archive sha256)
+        # Manifests sorted by path in the C locale at compare time (run 52360299236). npm's SRI was checked
+        # against the emitted archive in the step before; pack.json is not changed.
+        run: bash harness/hosted/compare-pack.sh final/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
+      - name: inputs for the parts (the final, byte-identical archive only)
+        run: |
+          set -euo pipefail
+          s=$(shasum -a 256 final/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
+          test "$s" = 137ab5ca6622a2dbe90a568b2d18326d1b09b11993cf6fceb92f4b7fc5822abe
           mkdir in
-          cp src/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh runner-manifest.txt pack.json in/
+          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh runner-manifest.txt in/
           sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: in, path: in, retention-days: 1 }   # only passes the package and scripts to the next jobs
+        with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
 
   macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8; each part on a fresh runner
     needs: pack
