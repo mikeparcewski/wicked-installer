@@ -7,7 +7,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [0.11.10] - RELEASE-DATE
 
-One repair, and a note on a known limit in the install guide. Nothing else changes from 0.11.9.
+Two repairs, and a note on a known limit in the install guide. Nothing else changes from 0.11.9.
 
 ### Fixed
 
@@ -17,6 +17,12 @@ One repair, and a note on a known limit in the install guide. Nothing else chang
 
 **If you chose several products with 0.11.9 or older:** run `npx wicked-installer@latest status` to see what is installed, then
 install what is missing, for example `npx wicked-installer@latest install wicked-crew`.
+
+- **A failed cluster step for Crew is no longer reported as success.** When wicked-core refused to set up, or did not
+  finish setting up, Crew's part of your local Kubernetes cluster, the run still ended normally. It now says that
+  Crew's part was not installed, that the other products were, and how to try again. If you named the cluster with
+  `WICKED_K8S_ADMIN_CONTEXT`, the run also ends with an error (exit 1). A cluster step that is skipped (no kubectl, a
+  cluster that is not ready, a dry run) still ends normally.
 
 ### Known limits
 
