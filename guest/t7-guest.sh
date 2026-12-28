@@ -1,123 +1,150 @@
-#!/bin/bash
-# T7 inside a fresh macOS guest (no cluster). Started by t7-host.sh through `tart exec`; never on the host.
-# Also used on hosted runners (SKIP_NODE=1). Use: t7-guest.sh <part: names|picker> <in folder (read-only share)> <out folder (read-write share)>
-# Needs from the guest: network to nodejs.org, the npm registry, GitHub and astral.sh. No accounts, no sign-ins.
-# Inputs in <in>: wicked-installer-0.11.10.tgz, expected.env (NODE_VERSION, TGZ_SHA256, EXPECT_* served versions), picker.exp
+#!/usr/bin/env bash
+# T7 (and T9 names on Linux): clean install of the packed installer, no cluster.
+# Runs on a GitHub-hosted runner (macOS arm64 or Linux x86_64; the workflow provides Node, SKIP_NODE=1)
+# or in a local tart guest (marker WICKED_TART_GUEST=1, macOS arm64; installs a pinned Node).
+# Use: t7-guest.sh <part: names|picker> <in folder> <out folder>
+# Inputs in <in>: wicked-installer-0.11.10.tgz, expected.env, picker.exp. No accounts, no sign-ins.
+# Each step stops the script on its first failing command; every assertion is an explicit test.
 set -uo pipefail
+shopt -s inherit_errexit || { echo "needs bash 4.4 or newer"; exit 2; }
 PART=$1; IN=$2; OUT=$3
-mkdir -p "$OUT"
-LOG=$OUT/steps.txt; : > "$LOG"
-FAILS=0
-ok()   { echo "PASS $*" | tee -a "$LOG"; }
-bad()  { echo "FAIL $*" | tee -a "$LOG"; FAILS=$((FAILS+1)); }
-# check runs each step in a subshell, so its set -e and exit stay inside it.
-check(){ local name=$1; shift; if ( "$@" ) >> "$OUT/$name.log" 2>&1; then ok "$name"; else bad "$name (see $name.log)"; fi; }
+mkdir -p "$OUT"; LOG=$OUT/steps.txt; : > "$LOG"
+# Uploaded files must not carry a sign-in link or token.
+redact() {
+  local f
+  while IFS= read -r -d '' f; do
+    sed -E -i.bak 's/([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^[:space:]&"#]+/\1REDACTED/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/\1REDACTED/g' "$f" && rm -f "$f.bak"
+  done < <(find "$OUT" -type f -print0)
+}
+# --- check begin
+# check <name> <function>: runs as a plain command (never under if, ||, &&), so set -e holds inside;
+# its exit code decides; the first failure stops the whole script.
+check() {
+  local name=$1; shift
+  [ $# -gt 0 ] || { echo "check $name: no command given" | tee -a "$LOG"; exit 2; }
+  ( set -e; "$@" ) >> "$OUT/$name.log" 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then echo "FAIL $name (exit $rc, see $name.log)" | tee -a "$LOG"; echo "STOPPED" | tee -a "$LOG"; redact; exit 1; fi
+  echo "PASS $name" | tee -a "$LOG"
+}
+# --- check end
+platform() {
+  local s m; s=$(uname -s) || exit 1; m=$(uname -m) || exit 1
+  if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+    { [ "${RUNNER_OS:-}" = macOS ] && [ "$s" = Darwin ] && [ "$m" = arm64 ]; } && exit 0
+    { [ "${RUNNER_OS:-}" = Linux ] && [ "$s" = Linux ] && [ "$m" = x86_64 ]; } && exit 0
+    exit 1
+  fi
+  [ "${WICKED_TART_GUEST:-}" = 1 ] && [ "$s" = Darwin ] && [ "$m" = arm64 ] && exit 0
+  exit 1
+}
+( platform ) || { echo "refusing: only a GitHub-hosted runner (macOS arm64, Linux x86_64) or a marked tart guest" | tee -a "$LOG"; exit 2; }
 # shellcheck disable=SC1091
 . "$IN/expected.env"
-{ sw_vers 2>/dev/null || cat /etc/os-release; uname -m; date -u; } > "$OUT/guest.txt"
-export HOME=${HOME:-/Users/admin}
-# On a hosted runner the workflow provides Node (SKIP_NODE=1) and its PATH is kept.
+{ sw_vers 2>/dev/null || cat /etc/os-release; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
+crew_version() { local v; v=$(wicked-crew --version) || return 1; grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" | head -1; }
 
-# 1. Node, pinned, checked against nodejs.org's SHASUMS256.txt (over HTTPS)
-node_install() {
-  set -e
-  local f="node-v$NODE_VERSION-darwin-arm64.tar.gz" t; t=$(mktemp -d)
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$t/SHASUMS256.txt"
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$f" -o "$t/$f"
-  (cd "$t" && grep " $f\$" SHASUMS256.txt | shasum -a 256 -c -)
-  mkdir -p "$HOME/node" && tar -xzf "$t/$f" -C "$HOME/node" --strip-components 1
-  node --version; npm --version
+node_step() {
+  if [ "${SKIP_NODE:-}" = 1 ]; then
+    [ "$(node --version)" = "v${RUN_NODE:?RUN_NODE not set}" ] || { echo "node is $(node --version), expected v$RUN_NODE"; exit 1; }
+    return 0
+  fi
+  local f="node-v$NODE_VERSION-darwin-arm64.tar.gz" t; t=$(mktemp -d) || exit 1
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$t/SHASUMS256.txt" || exit 1
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$f" -o "$t/$f" || exit 1
+  grep " $f\$" "$t/SHASUMS256.txt" > "$t/one.txt" || exit 1
+  (cd "$t" && shasum -a 256 -c one.txt) || exit 1
+  mkdir -p "$HOME/node" || exit 1
+  tar -xzf "$t/$f" -C "$HOME/node" --strip-components 1 || exit 1
+  [ "$(node --version)" = "v$NODE_VERSION" ] || exit 1
 }
-if [ "${SKIP_NODE:-}" = 1 ]; then check 01-node node --version; else check 01-node node_install; fi
-[ "$FAILS" -eq 0 ] || { echo "FAILS=$FAILS" | tee -a "$LOG"; exit 1; }
+check 01-node node_step
 
-# 2. What npm serves right now (the installer takes latest); must match what the release lead expects
-served() {
-  set -e
-  for p in wicked-crew wicked-garden wicked-vault wicked-bus wicked-interactive; do
-    printf '%s %s\n' "$p" "$(npm view "$p" version)"
-  done | tee "$OUT/served.txt"
-  npm view wicked-crew engines.node | tee -a "$OUT/served.txt"
-  test "$(npm view wicked-crew version)" = "$EXPECT_CREW"
-  test "$(npm view wicked-garden version)" = "$EXPECT_GARDEN"
-  test "$(npm view wicked-vault version)" = "$EXPECT_VAULT"
+served() {   # what npm serves right now must be what the release lead expects
+  local p v n want
+  for p in wicked-crew:EXPECT_CREW wicked-garden:EXPECT_GARDEN wicked-vault:EXPECT_VAULT; do
+    n=${p#*:}; want=${!n}
+    v=$(npm view "${p%%:*}" version) || exit 1
+    echo "${p%%:*} $v" >> "$OUT/served.txt"
+    [ -n "$want" ] && [ "$v" = "$want" ] || { echo "${p%%:*} is $v, expected $want"; exit 1; }
+  done
+  for p in wicked-bus wicked-interactive wicked-installer; do v=$(npm view "$p" version) || exit 1; echo "$p $v (recorded)" >> "$OUT/served.txt"; done
 }
 check 02-served served
 
-# 3. The packed installer under test
-inst() {
-  set -e
-  echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c -
-  npm install -g "$IN/wicked-installer-0.11.10.tgz"
-  test "$(wicked-installer --version | tr -d '[:space:]' | sed 's/^v//')" = 0.11.10
+installer() {
+  echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c - || exit 1
+  npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
+  local v; v=$(wicked-installer --version) || exit 1
+  [ "$(printf %s "$v" | tr -d '[:space:]v')" = 0.11.10 ] || { echo "installer version $v"; exit 1; }
 }
-check 03-installer inst
+check 03-installer installer
 
 if [ "$PART" = names ]; then
-  # 4. Dry run: each product once, uv announced, no cluster step (no kubectl in this guest)
   dry() {
-    set -e
-    wicked-installer install wicked-studio wicked-crew --dry-run > "$OUT/dry.txt" 2>&1
+    wicked-installer install wicked-studio wicked-crew --dry-run > "$OUT/dry.txt" 2>&1 || exit 1
+    local n
     for n in "Wicked Estate" "Wicked Vault" "Wicked Garden" "Wicked Studio" "Wicked Crew"; do
-      test "$(grep -c "^→ $n \[dry-run\]$" "$OUT/dry.txt")" = 1
+      [ "$(grep -c "^→ $n \[dry-run\]\$" "$OUT/dry.txt")" = 1 ] || { echo "$n not planned exactly once"; exit 1; }
     done
-    grep -q "Would install uv with" "$OUT/dry.txt"
-    # The dry run announces the cluster step exactly when kubectl is on the PATH (hosted runners have it).
-    if command -v kubectl; then grep -q "Would install crew's part" "$OUT/dry.txt"
-    elif grep -q "Would install crew's part" "$OUT/dry.txt"; then echo "cluster step announced without kubectl"; exit 1; fi
-    test ! -e "$HOME/.wicked-crew"
+    [ "$(grep -c '^→ ' "$OUT/dry.txt")" = 5 ] || { echo "not exactly five products planned"; exit 1; }
+    grep -q "Would install uv with" "$OUT/dry.txt" || exit 1
+    # The cluster step is announced exactly when kubectl is on the PATH (hosted Linux runners have it).
+    local announced; announced=$(grep -c "^Would install crew's part" "$OUT/dry.txt" || true)
+    if command -v kubectl > /dev/null; then [ "$announced" = 1 ] || exit 1; else [ "$announced" = 0 ] || exit 1; fi
+    [ ! -e "$HOME/.wicked-crew" ] || { echo "the dry run wrote ~/.wicked-crew"; exit 1; }
   }
   check 04-dry-run dry
-  # 5. Live
-  live() { set -e; wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1; }
+  live() { wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || exit 1; }
   check 05-live live
-  # 6. What is there afterwards
   after() {
-    set -e
-    wicked-installer status > "$OUT/status.txt" 2>&1 || true
-    npm ls -g --depth=0 > "$OUT/npm-global.txt" 2>&1 || true
-    test "$(wicked-crew --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" = "$EXPECT_CREW"
-    npm ls -g wicked-vault --depth=0 | grep -q "wicked-vault@$EXPECT_VAULT"
-    test -x "$HOME/.local/bin/wicked-estate" && "$HOME/.local/bin/wicked-estate" --version
-    command -v uv
-    # No cluster here: without kubectl "No local Kubernetes yet"; with kubectl but no cluster "not ready". Never installed.
-    grep -Eq "No local Kubernetes yet|Kubernetes for crew is not ready" "$OUT/live.txt"
-    if grep -q "Installed crew's part" "$OUT/live.txt"; then echo "unexpected cluster install"; exit 1; fi
+    wicked-installer status > "$OUT/status.txt" 2>&1 || exit 1
+    npm ls -g --depth=0 > "$OUT/npm-global.txt" 2>&1 || exit 1
+    [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
+    grep -q "wicked-vault@$EXPECT_VAULT" "$OUT/npm-global.txt" || exit 1
+    [ -x "$HOME/.local/bin/wicked-estate" ] || exit 1
+    "$HOME/.local/bin/wicked-estate" --version || exit 1
+    command -v uv || exit 1
+    # No cluster here: never installed; the reason is one of the installer's two no-cluster messages.
+    grep -Eq "^(No local Kubernetes yet|Kubernetes for crew is not ready)" "$OUT/live.txt" || exit 1
+    [ "$(grep -c "^Installed crew's part" "$OUT/live.txt" || true)" = 0 ] || exit 1
   }
   check 06-after after
-  # 7. Start Crew and open Studio (local only), then stop it
-  serve() {
-    set -e
-    (wicked-crew serve > "$OUT/serve.txt" 2>&1 & echo $! > "$OUT/serve.pid")
+  studio() {   # Crew serves its bundled Studio: diagnostics names the bundle, and the page loads
+    RAW=$(mktemp) || exit 1          # raw daemon output stays outside $OUT (may hold a sign-in link)
+    wicked-crew serve > "$RAW" 2>&1 &
+    PID=$!
+    trap 'kill "$PID" 2>/dev/null; sed -E "s/([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^[:space:]&\"#]+/\1REDACTED/g" "$RAW" > "$OUT/serve.redacted.txt"; rm -f "$RAW"' EXIT
+    local up=0
     for _ in $(seq 1 60); do
-      url=$(grep -Eo 'http://(127\.0\.0\.1|localhost):[0-9]+[^ ]*' "$OUT/serve.txt" | head -1 || true)
-      [ -z "$url" ] && url=http://127.0.0.1:7701/   # Crew's default port
-      [ -n "$url" ] && curl -fsS -o "$OUT/studio.html" -w '%{http_code}\n' "$url" && break
+      if curl -fsS -o "$OUT/diagnostics.json" http://127.0.0.1:7701/api/v1/diagnostics; then up=1; break; fi
       sleep 2
     done
-    kill "$(cat "$OUT/serve.pid")" 2>/dev/null || true
-    test -s "$OUT/studio.html"
+    [ "$up" = 1 ] || { echo "daemon did not answer"; exit 1; }
+    node -e 'const j=require(process.argv[1]); if (j.studioBundle == null) { console.error("no studioBundle"); process.exit(1) } console.log("crew", j.crew, "studioBundle", JSON.stringify(j.studioBundle))' "$OUT/diagnostics.json" || exit 1
+    local code; code=$(curl -sS -o "$OUT/studio.html" -w '%{http_code}' http://127.0.0.1:7701/) || exit 1
+    [ "$code" = 200 ] || { echo "Studio page answered $code"; exit 1; }
+    [ -s "$OUT/studio.html" ] || exit 1
   }
-  check 07-serve-and-studio serve
+  check 07-studio studio
 fi
 
 if [ "$PART" = picker ]; then
-  # 4. The real picker in a terminal: custom, all eight ('a'), proceed, one agent (the first row), defaults for uv/Python
-  pick() { set -e; /usr/bin/expect "$IN/picker.exp" "$OUT/picker.txt"; }
+  pick() { /usr/bin/expect "$IN/picker.exp" "$OUT/picker.raw.txt" || exit 1; }
   check 04-picker-all-eight pick
   picked() {
-    set -e
-    perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g' "$OUT/picker.txt" > "$OUT/picker.plain.txt"
+    perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g' "$OUT/picker.raw.txt" > "$OUT/picker.txt" || exit 1
+    rm -f "$OUT/picker.raw.txt"
+    local n
     for n in "Wicked Estate" "Wicked Bus" "Wicked Vault" "Wicked Garden" "Wicked Interactive" "Wicked Studio" "Wicked Crew" "Wicked Core"; do
-      grep -q "+ $n" "$OUT/picker.plain.txt"
+      grep -q "+ $n" "$OUT/picker.txt" || { echo "$n not chosen"; exit 1; }
     done
-    if grep -q "Auto-added dependencies" "$OUT/picker.plain.txt"; then echo "a chosen product was auto-added"; exit 1; fi
-    test "$(wicked-crew --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" = "$EXPECT_CREW"
-    wicked-installer status > "$OUT/status.txt" 2>&1 || true
+    if grep -q "Auto-added dependencies" "$OUT/picker.txt"; then echo "a chosen product was auto-added"; exit 1; fi
+    [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
+    wicked-installer status > "$OUT/status.txt" 2>&1 || exit 1
   }
   check 05-all-eight-installed picked
 fi
-
-echo "FAILS=$FAILS" | tee -a "$LOG"
-[ "$FAILS" -eq 0 ]
+redact
+echo "ALL PASSED" | tee -a "$LOG"

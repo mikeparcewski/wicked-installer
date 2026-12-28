@@ -1,127 +1,159 @@
-#!/bin/bash
-# T8 inside a fresh macOS guest (no cluster, no accounts). Started by run-guest.sh through `tart exec`.
-# Use: t8-guest.sh <part: fault|over-crew> <in folder (read-only)> <out folder (read-write)>
-#   fault:     0.11.9 with Studio+Crew leaves Crew out; 0.11.10 status shows it missing; 0.11.10 install adds it.
-#   over-crew: first on the CURRENTLY SERVED Crew (EXPECT_CREW, checked online at run time): Crew installed alone,
-#              its login service running, one seatless rule-evaluation run (the built-in `run-evals` schedule,
-#              "run now") completed and recorded; then 0.11.10 install Studio+Crew; restart the service; the record
-#              and the run are still there and the daemon reports the served version; a second run changes nothing.
-#              Later, an older starting Crew: set START_CREW=<version> in expected.env and run over-crew in a new guest.
+#!/usr/bin/env bash
+# T8 (update): GitHub-hosted macOS arm64 runner (SKIP_NODE=1) or a marked tart guest (WICKED_TART_GUEST=1). No accounts.
+# Use: t8-guest.sh <part: fault|over-crew> <in folder> <out folder>
+#   fault:     0.11.9 with Studio+Crew runs to its normal end (exit 0) and leaves Crew out; 0.11.10 status, then
+#              install adds Crew at the served version.
+#   over-crew: on the CURRENTLY SERVED Crew (START_CREW empty = EXPECT_CREW, checked online): Crew alone, its login
+#              service, one seatless `run-evals` run completed and recorded; then 0.11.10 install Studio+Crew;
+#              service restart; the record and run still there; the daemon reports the served version; a second
+#              run changes nothing. Later, an older start: set START_CREW and run again on a new machine.
+# Each step stops the script on its first failing command; every assertion is an explicit test.
 set -uo pipefail
+shopt -s inherit_errexit || { echo "needs bash 4.4 or newer"; exit 2; }
 PART=$1; IN=$2; OUT=$3
-mkdir -p "$OUT"; LOG=$OUT/steps.txt; : > "$LOG"; FAILS=0
-ok()  { echo "PASS $*" | tee -a "$LOG"; }
-bad() { echo "FAIL $*" | tee -a "$LOG"; FAILS=$((FAILS+1)); }
-# Each step runs in a subshell, so its set -e and exit stay inside it.
-check(){ local name=$1; shift; if ( "$@" ) >> "$OUT/$name.log" 2>&1; then ok "$name"; else bad "$name (see $name.log)"; fi; }
+mkdir -p "$OUT"; LOG=$OUT/steps.txt; : > "$LOG"
+redact() {
+  local f
+  while IFS= read -r -d '' f; do
+    sed -E -i.bak 's/([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^[:space:]&"#]+/\1REDACTED/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/\1REDACTED/g' "$f" && rm -f "$f.bak"
+  done < <(find "$OUT" -type f -print0)
+}
+# --- check begin
+# check <name> <function>: runs as a plain command (never under if, ||, &&), so set -e holds inside;
+# its exit code decides; the first failure stops the whole script.
+check() {
+  local name=$1; shift
+  [ $# -gt 0 ] || { echo "check $name: no command given" | tee -a "$LOG"; exit 2; }
+  ( set -e; "$@" ) >> "$OUT/$name.log" 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then echo "FAIL $name (exit $rc, see $name.log)" | tee -a "$LOG"; echo "STOPPED" | tee -a "$LOG"; redact; exit 1; fi
+  echo "PASS $name" | tee -a "$LOG"
+}
+# --- check end
+platform() {
+  local s m; s=$(uname -s) || exit 1; m=$(uname -m) || exit 1
+  [ "$s" = Darwin ] && [ "$m" = arm64 ] || exit 1
+  [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${RUNNER_OS:-}" = macOS ] && exit 0
+  [ "${WICKED_TART_GUEST:-}" = 1 ] && exit 0
+  exit 1
+}
+( platform ) || { echo "refusing: only a GitHub-hosted macOS arm64 runner or a marked tart guest" | tee -a "$LOG"; exit 2; }
 # shellcheck disable=SC1091
 . "$IN/expected.env"
-export HOME=${HOME:-/Users/admin}
-# On a hosted runner the workflow provides Node (SKIP_NODE=1) and its PATH is kept.
+{ sw_vers; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
 API=http://127.0.0.1:7701/api/v1
-{ sw_vers 2>/dev/null || cat /etc/os-release; uname -m; date -u; } > "$OUT/guest.txt"
+crew_version() { local v; v=$(wicked-crew --version) || return 1; grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" | head -1; }
+jget() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=new Function("j","return ("+process.argv[1]+")")(j);console.log(typeof v==="object"?JSON.stringify(v):String(v))})' "$1"; }
 
-node_install() {
-  set -e
-  local f="node-v$NODE_VERSION-darwin-arm64.tar.gz" t; t=$(mktemp -d)
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$t/SHASUMS256.txt"
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$f" -o "$t/$f"
-  (cd "$t" && grep " $f\$" SHASUMS256.txt | shasum -a 256 -c -)
-  mkdir -p "$HOME/node" && tar -xzf "$t/$f" -C "$HOME/node" --strip-components 1
-  node --version
+node_step() {
+  if [ "${SKIP_NODE:-}" = 1 ]; then
+    [ "$(node --version)" = "v${RUN_NODE:?RUN_NODE not set}" ] || { echo "node is $(node --version), expected v$RUN_NODE"; exit 1; }
+    return 0
+  fi
+  local f="node-v$NODE_VERSION-darwin-arm64.tar.gz" t; t=$(mktemp -d) || exit 1
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$t/SHASUMS256.txt" || exit 1
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$f" -o "$t/$f" || exit 1
+  grep " $f\$" "$t/SHASUMS256.txt" > "$t/one.txt" || exit 1
+  (cd "$t" && shasum -a 256 -c one.txt) || exit 1
+  mkdir -p "$HOME/node" || exit 1
+  tar -xzf "$t/$f" -C "$HOME/node" --strip-components 1 || exit 1
+  [ "$(node --version)" = "v$NODE_VERSION" ] || exit 1
 }
-served() { set -e; v=$(npm view wicked-crew version); echo "served wicked-crew $v"; test "$v" = "$EXPECT_CREW"; npm view wicked-installer dist-tags --json; }
-tgz_ok() { echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c -; }
-crew_version() { wicked-crew --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
-if [ "${SKIP_NODE:-}" = 1 ]; then check 01-node node --version; else check 01-node node_install; fi
+check 01-node node_step
+served() {
+  local v; v=$(npm view wicked-crew version) || exit 1
+  echo "served wicked-crew $v" | tee "$OUT/served.txt"
+  [ -n "$EXPECT_CREW" ] && [ "$v" = "$EXPECT_CREW" ] || { echo "expected $EXPECT_CREW"; exit 1; }
+  npm view wicked-installer dist-tags --json >> "$OUT/served.txt" || exit 1
+}
 check 02-served served
-check 03-tgz tgz_ok
-[ "$FAILS" -eq 0 ] || { echo "FAILS=$FAILS" | tee -a "$LOG"; exit 1; }
+tgz() { echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c - || exit 1; }
+check 03-tgz tgz
 
 if [ "$PART" = fault ]; then
   old() {
-    set -e
-    npx -y wicked-installer@0.11.9 install wicked-studio wicked-crew > "$OUT/0119.txt" 2>&1 || true
-    if command -v wicked-crew; then echo "0.11.9 installed Crew: the fault did not show"; exit 1; fi
-    echo "0.11.9 left Crew out, as expected"
+    local rc=0
+    npx -y wicked-installer@0.11.9 install wicked-studio wicked-crew > "$OUT/0119.txt" 2>&1 || rc=$?
+    echo "0.11.9 exit $rc"
+    [ "$rc" = 0 ] || { echo "0.11.9 did not run to its normal end"; exit 1; }
+    [ "$(grep -c '^→ Wicked Studio' "$OUT/0119.txt" || true)" = 1 ] || { echo "Studio not planned"; exit 1; }
+    [ "$(grep -c '^→ Wicked Crew' "$OUT/0119.txt" || true)" = 0 ] || { echo "0.11.9 planned Crew: the fault did not show"; exit 1; }
+    if command -v wicked-crew; then echo "Crew is installed: the fault did not show"; exit 1; fi
+    echo "0.11.9 ended normally and left Crew out"
   }
-  check 04-0119-leaves-crew-out old
+  check 04-0119-ends-normally-without-crew old
   repair() {
-    set -e
-    npm install -g "$IN/wicked-installer-0.11.10.tgz"
-    wicked-installer status > "$OUT/status-before.txt" 2>&1 || true
-    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1
-    test "$(crew_version)" = "$EXPECT_CREW"
-    wicked-installer status > "$OUT/status-after.txt" 2>&1 || true
+    npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
+    wicked-installer status > "$OUT/status-before.txt" 2>&1 || exit 1
+    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1 || exit 1
+    [ "$(grep -c '^→ Wicked Crew' "$OUT/0111x.txt")" = 1 ] || exit 1
+    [ "$(crew_version)" = "$EXPECT_CREW" ] || { echo "Crew is not at $EXPECT_CREW"; exit 1; }
+    wicked-installer status > "$OUT/status-after.txt" 2>&1 || exit 1
   }
   check 05-01110-adds-crew repair
 fi
 
 if [ "$PART" = over-crew ]; then
-  daemon_version() { curl -fsS "$API/diagnostics" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).crew))'; }
-  wait_daemon() { for _ in $(seq 1 90); do curl -fsS -o /dev/null "$API/diagnostics" && return 0; sleep 2; done; return 1; }
-  restart() { launchctl kickstart -k "gui/$(id -u)/com.wickedagile.wicked-crew"; sleep 3; wait_daemon; }
-  snapshot() { # snapshot <tag>
-    curl -fsS "$API/schedules" > "$OUT/schedules-$1.json"
-    curl -fsS "$API/testing/default-evals" > "$OUT/evals-$1.json"
-    npm ls -g --depth=0 > "$OUT/npm-global-$1.txt" 2>&1 || true
-    ls -la "$HOME/.wicked-crew" > "$OUT/crew-home-$1.txt" 2>&1 || true
+  START=${START_CREW:-$EXPECT_CREW}
+  daemon_version() { local d; d=$(curl -fsS "$API/diagnostics") || return 1; jget 'j.crew' <<<"$d"; }
+  wait_daemon() { local i; for i in $(seq 1 90); do if curl -fsS -o /dev/null "$API/diagnostics"; then return 0; fi; sleep 2; done; return 1; }
+  restart() { launchctl kickstart -k "gui/$(id -u)/com.wickedagile.wicked-crew" || return 1; sleep 3; wait_daemon; }
+  snapshot() { # snapshot <tag>: each read must succeed
+    curl -fsS "$API/schedules" > "$OUT/schedules-$1.json" || return 1
+    curl -fsS "$API/testing/default-evals" > "$OUT/evals-$1.json" || return 1
+    npm ls -g --depth=0 > "$OUT/npm-global-$1.txt" 2>&1 || return 1
   }
-  one_round() { # one_round <starting crew version> <tag>
-    local start=$1 tag=$2
-    s1() {
-      set -e
-      npm install -g "wicked-crew@$start"
-      test "$(crew_version)" = "$start"
-      wicked-crew serve --install-service > "$OUT/$tag-service.txt" 2>&1
-      wait_daemon
-      test "$(daemon_version)" = "$start"
-    }
-    check "$tag-10-crew-and-service" s1
-    s2() {
-      set -e
-      curl -fsS -X POST -H 'content-type: application/json' -d '{}' "$API/schedules/run-evals/run" | tee "$OUT/$tag-run.json"
-      run=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runId)' "$OUT/$tag-run.json")
-      echo "$run" > "$OUT/$tag-runid.txt"
-      for _ in $(seq 1 120); do   # up to 20 minutes
-        outcome=$(curl -fsS "$API/schedules" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const a=(j.schedules??j).find(x=>x.id==="run-evals");console.log(a?.lastRunId===process.argv[1]?(a.lastOutcome??""):"")})' "$run")
-        [ "$outcome" = completed ] && break
-        case "$outcome" in failed|cancelled) echo "run-evals ended $outcome"; exit 1;; esac
-        sleep 10
-      done
-      test "$outcome" = completed
-      wicked-crew status --run "$run" > "$OUT/$tag-status-run.txt" 2>&1
-      snapshot "$tag-before"
-      test "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log((j.runs??j).length>0)' "$OUT/evals-$tag-before.json")" = true
-    }
-    check "$tag-11-seatless-run-evals-completed" s2
-    s3() {
-      set -e
-      npm install -g "$IN/wicked-installer-0.11.10.tgz"
-      wicked-installer install wicked-studio wicked-crew > "$OUT/$tag-0111x.txt" 2>&1
-      test "$(crew_version)" = "$EXPECT_CREW"
-      restart
-      test "$(daemon_version)" = "$EXPECT_CREW"
-      snapshot "$tag-after"
-      cmp "$OUT/evals-$tag-before.json" "$OUT/evals-$tag-after.json"
-      grep -q "$(cat "$OUT/$tag-runid.txt")" "$OUT/schedules-$tag-after.json"
-      wicked-crew status --run "$(cat "$OUT/$tag-runid.txt")" > "$OUT/$tag-status-run-after.txt" 2>&1
-    }
-    check "$tag-12-update-keeps-history" s3
-    s4() {
-      set -e
-      wicked-installer install wicked-studio wicked-crew > "$OUT/$tag-0111x-again.txt" 2>&1
-      restart
-      snapshot "$tag-again"
-      cmp "$OUT/npm-global-$tag-after.txt" "$OUT/npm-global-$tag-again.txt"
-      cmp "$OUT/evals-$tag-after.json" "$OUT/evals-$tag-again.json"
-      test "$(daemon_version)" = "$EXPECT_CREW"
-    }
-    check "$tag-13-second-run-changes-nothing" s4
+  s1() {
+    npm install -g "wicked-crew@$START" || exit 1
+    [ "$(crew_version)" = "$START" ] || exit 1
+    wicked-crew serve --install-service > "$OUT/service.txt" 2>&1 || exit 1
+    wait_daemon || { echo "daemon did not answer"; exit 1; }
+    [ "$(daemon_version)" = "$START" ] || { echo "daemon reports $(daemon_version)"; exit 1; }
   }
-  one_round "${START_CREW:-$EXPECT_CREW}" "crew-${START_CREW:-$EXPECT_CREW}"
+  check 10-crew-and-service s1
+  s2() {
+    local resp run outcome="" i sch
+    resp=$(curl -fsS -X POST -H 'content-type: application/json' -d '{}' "$API/schedules/run-evals/run") || exit 1
+    printf '%s\n' "$resp" > "$OUT/run.json"
+    run=$(jget 'j.runId' <<<"$resp") || exit 1
+    [ -n "$run" ] && [ "$run" != undefined ] || { echo "no runId"; exit 1; }
+    echo "$run" > "$OUT/runid.txt"
+    for i in $(seq 1 120); do   # up to 20 minutes
+      sch=$(curl -fsS "$API/schedules") || exit 1
+      outcome=$(jget "(j.schedules??j).find(x=>x.id===\"run-evals\")?.lastRunId===\"$run\" ? ((j.schedules??j).find(x=>x.id===\"run-evals\").lastOutcome??\"\") : \"\"" <<<"$sch") || exit 1
+      [ "$outcome" = completed ] && break
+      case "$outcome" in failed|cancelled) echo "run-evals ended $outcome"; exit 1;; esac
+      sleep 10
+    done
+    [ "$outcome" = completed ] || { echo "run-evals not completed (last: $outcome)"; exit 1; }
+    wicked-crew status --run "$run" > "$OUT/status-run-before.txt" 2>&1 || exit 1
+    snapshot before || exit 1
+    local count; count=$(jget '(j.runs??j).length' < "$OUT/evals-before.json") || exit 1
+    [ "$count" -ge 1 ] || { echo "no eval record"; exit 1; }
+  }
+  check 11-seatless-run-evals-completed s2
+  s3() {
+    npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
+    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1 || exit 1
+    [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
+    restart || { echo "service restart failed"; exit 1; }
+    [ "$(daemon_version)" = "$EXPECT_CREW" ] || { echo "daemon after restart reports $(daemon_version)"; exit 1; }
+    snapshot after || exit 1
+    cmp "$OUT/evals-before.json" "$OUT/evals-after.json" || { echo "eval history changed"; exit 1; }
+    grep -qF "$(cat "$OUT/runid.txt")" "$OUT/schedules-after.json" || { echo "run id gone from schedules"; exit 1; }
+    wicked-crew status --run "$(cat "$OUT/runid.txt")" > "$OUT/status-run-after.txt" 2>&1 || exit 1
+  }
+  check 12-update-keeps-history s3
+  s4() {
+    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x-again.txt" 2>&1 || exit 1
+    restart || exit 1
+    snapshot again || exit 1
+    cmp "$OUT/npm-global-after.txt" "$OUT/npm-global-again.txt" || { echo "global packages changed"; exit 1; }
+    cmp "$OUT/evals-after.json" "$OUT/evals-again.json" || { echo "eval history changed"; exit 1; }
+    [ "$(daemon_version)" = "$EXPECT_CREW" ] || exit 1
+  }
+  check 13-second-run-changes-nothing s4
 fi
-
-echo "FAILS=$FAILS" | tee -a "$LOG"
-[ "$FAILS" -eq 0 ]
+redact
+echo "ALL PASSED" | tee -a "$LOG"

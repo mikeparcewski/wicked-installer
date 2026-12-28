@@ -1,61 +1,109 @@
-#!/bin/bash
-# T7 step 6 "cluster on" and T9, on a HOSTED Linux x64 runner only (a fresh, throwaway machine; never a real one).
-# Use: t9-cluster.sh <in folder> <out folder>     (in: wicked-installer-0.11.10.tgz, expected.env)
-# Runs k3s (pinned K3S_VERSION, binary checked against a reviewed SHA-256 and the release list) with the kubelet's pod process limit 4096, points the installer at k3s's
-# `default` context with WICKED_K8S_ADMIN_CONTEXT (the documented operator choice), then:
-#   dry run announces the cluster step; live Studio+Crew installs Crew's part exactly once and names it;
-#   a second run finds it already there. Uses sudo on the RUNNER only.
+#!/usr/bin/env bash
+# T7 step 6 "cluster on" and T9, on a GitHub-hosted Linux x64 runner only (a fresh, throwaway machine).
+# Use: t9-cluster.sh <in folder> <out folder>   (in: wicked-installer-0.11.10.tgz, expected.env)
+# k3s (pinned version) runs from a binary that must match BOTH the reviewed SHA-256 and the release's own list
+# before any sudo. Kubelet pod process limit 4096; the installer is pointed at k3s's `default` context with
+# WICKED_K8S_ADMIN_CONTEXT. Then: dry run announces the cluster step; live Studio+Crew installs Crew's part
+# exactly once; a second run finds it. Each step stops the script on its first failing command.
 set -uo pipefail
-IN=$1; OUT=$2; mkdir -p "$OUT"; LOG=$OUT/steps.txt; : > "$LOG"; FAILS=0
-ok()  { echo "PASS $*" | tee -a "$LOG"; }
-bad() { echo "FAIL $*" | tee -a "$LOG"; FAILS=$((FAILS+1)); }
-check(){ local name=$1; shift; if ( "$@" ) >> "$OUT/$name.log" 2>&1; then ok "$name"; else bad "$name (see $name.log)"; fi; }
+shopt -s inherit_errexit || { echo "needs bash 4.4 or newer"; exit 2; }
+IN=$1; OUT=$2
+mkdir -p "$OUT"; LOG=$OUT/steps.txt; : > "$LOG"
+# --- check begin
+# check <name> <function>: runs as a plain command (never under if, ||, &&), so set -e holds inside;
+# its exit code decides; the first failure stops the whole script.
+check() {
+  local name=$1; shift
+  [ $# -gt 0 ] || { echo "check $name: no command given" | tee -a "$LOG"; exit 2; }
+  ( set -e; "$@" ) >> "$OUT/$name.log" 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then echo "FAIL $name (exit $rc, see $name.log)" | tee -a "$LOG"; echo "STOPPED" | tee -a "$LOG"; exit 1; fi
+  echo "PASS $name" | tee -a "$LOG"
+}
+# --- check end
+# Platform gate, before any sudo, global install or service: GitHub-hosted Linux x86_64 only.
+platform() {
+  [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "not a GitHub-hosted runner"; exit 1; }
+  [ "${RUNNER_OS:-}" = Linux ] || { echo "RUNNER_OS is not Linux"; exit 1; }
+  [ "$(uname -s)" = Linux ] || exit 1
+  [ "$(uname -m)" = x86_64 ] || exit 1
+}
+( platform ) || { echo "refusing: GitHub-hosted Linux x86_64 only" | tee -a "$LOG"; exit 2; }
 # shellcheck disable=SC1091
 . "$IN/expected.env"
-: "${K3S_VERSION:?set K3S_VERSION (e.g. v1.34.x+k3s1) in expected.env}"
-[ "${GITHUB_ACTIONS:-}" = true ] || { echo "refusing: hosted runner only"; exit 2; }
+[ -n "${K3S_VERSION:-}" ] && [ -n "${K3S_AMD64_SHA256:-}" ] || { echo "K3S_VERSION and K3S_AMD64_SHA256 must be set" | tee -a "$LOG"; exit 2; }
 export PATH="$HOME/.local/bin:$PATH"
+WORK=$(mktemp -d)                      # never inside $OUT: the binary and the kubeconfig are not uploaded
+K3S=$HOME/.local/k3s/bin/k3s
+WAIT=${K3S_WAIT_SECONDS:-5}
 
-k3s_up() {
-  set -e
-  : "${K3S_AMD64_SHA256:?K3S_AMD64_SHA256 not set: read it from the official release page first}"
-  local v; v=$(printf %s "$K3S_VERSION" | sed 's/+/%2B/')
-  local base="https://github.com/k3s-io/k3s/releases/download/$v"
-  curl -fsSL "$base/k3s" -o "$OUT/k3s"
-  curl -fsSL "$base/sha256sum-amd64.txt" -o "$OUT/sha256sum-amd64.txt"
-  got=$(sha256sum "$OUT/k3s" | cut -d' ' -f1); echo "k3s sha256 $got"
-  test "$got" = "$K3S_AMD64_SHA256"                                   # the pin reviewed before the push
-  grep -E "^$got +k3s\$" "$OUT/sha256sum-amd64.txt"                  # and the release's own list
-  sudo install -m 0755 "$OUT/k3s" /usr/local/bin/k3s
-  sudo mkdir -p /etc/rancher/k3s
-  printf 'kubelet-arg:\n  - "pod-max-pids=4096"\nwrite-kubeconfig-mode: "0644"\n' | sudo tee /etc/rancher/k3s/config.yaml
+k3s_fetch_and_verify() {   # no sudo in here
+  local v base got
+  v=$(printf %s "$K3S_VERSION" | sed 's/+/%2B/') || exit 1
+  base="https://github.com/k3s-io/k3s/releases/download/$v"
+  curl -fsSL "$base/sha256sum-amd64.txt" -o "$WORK/sha256sum-amd64.txt" || exit 1
+  curl -fsSL "$base/k3s" -o "$WORK/k3s" || exit 1
+  got=$(shasum -a 256 "$WORK/k3s" | cut -d' ' -f1) || exit 1
+  echo "k3s sha256 $got"
+  [ "$got" = "$K3S_AMD64_SHA256" ] || { echo "sum differs from the reviewed pin"; exit 1; }
+  grep -Eq "^$got +k3s\$" "$WORK/sha256sum-amd64.txt" || { echo "sum not in the release's list"; exit 1; }
+  cp "$WORK/sha256sum-amd64.txt" "$OUT/sha256sum-amd64.txt" || exit 1
+  mkdir -p "$(dirname "$K3S")" || exit 1
+  install -m 0755 "$WORK/k3s" "$K3S" || exit 1          # into the runner's home, owned by the runner user
+  echo verified
+}
+check 01-k3s-fetch-and-verify k3s_fetch_and_verify
+
+k3s_start() {              # first sudo of the script, only after 01 passed
+  sudo mkdir -p /etc/rancher/k3s || exit 1
+  printf 'kubelet-arg:\n  - "pod-max-pids=4096"\n' | sudo tee /etc/rancher/k3s/config.yaml > /dev/null || exit 1
   # No install script and no system service: the server runs in the background of this job only.
-  sudo sh -c '/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml > /var/log/k3s-server.log 2>&1 &'
-  for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes 2>/dev/null | grep -q ' Ready' && break; sleep 5; done
-  mkdir -p "$HOME/.kube" && cp /etc/rancher/k3s/k3s.yaml "$HOME/.kube/config"
-  kubectl get nodes -o wide
-  kubectl config current-context | grep -qx default
+  sudo sh -c "'$K3S' server --config /etc/rancher/k3s/config.yaml > /var/log/k3s-server.log 2>&1 &" || exit 1
+  local ready=0 nodes
+  for _ in $(seq 1 60); do
+    nodes=$(sudo "$K3S" kubectl get nodes 2>/dev/null) || nodes=
+    if grep -q ' Ready' <<<"$nodes"; then ready=1; break; fi
+    sleep "$WAIT"
+  done
+  [ "$ready" = 1 ] || { echo "k3s node not Ready"; exit 1; }
+  mkdir -p "$HOME/.kube" || exit 1
+  sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 /etc/rancher/k3s/k3s.yaml "$HOME/.kube/config" || exit 1
+  local mode; mode=$(stat -c %a "$HOME/.kube/config" 2>/dev/null || stat -f %Lp "$HOME/.kube/config") || exit 1
+  [ "$mode" = 600 ] || { echo "kubeconfig mode $mode"; exit 1; }
+  [ "$(kubectl config current-context)" = default ] || exit 1
+  kubectl get nodes || exit 1
 }
-check 01-k3s k3s_up
-inst() {
-  set -e
-  echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c -
-  npm install -g "$IN/wicked-installer-0.11.10.tgz"
-  test "$(npm view wicked-crew version)" = "$EXPECT_CREW"
+check 02-k3s-start k3s_start
+
+installer() {
+  echo "$TGZ_SHA256  $IN/wicked-installer-0.11.10.tgz" | shasum -a 256 -c - || exit 1
+  npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
+  local v; v=$(wicked-installer --version) || exit 1
+  [ "$(printf %s "$v" | tr -d '[:space:]v')" = 0.11.10 ] || exit 1
+  local c; c=$(npm view wicked-crew version) || exit 1
+  [ "$c" = "$EXPECT_CREW" ] || { echo "served wicked-crew $c, expected $EXPECT_CREW"; exit 1; }
 }
-check 02-installer inst
+check 03-installer installer
+
 export WICKED_K8S_ADMIN_CONTEXT=default
-dry() { set -e; wicked-installer install wicked-studio wicked-crew --dry-run > "$OUT/dry.txt" 2>&1; grep -q "Would install crew's part" "$OUT/dry.txt"; }
-check 03-dry-announces dry
-live() {
-  set -e
-  wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1
-  test "$(grep -c "Installed crew's part" "$OUT/live.txt")" = 1
-  test -x "$HOME/.local/bin/wicked-estate" && file "$HOME/.local/bin/wicked-estate" | tee -a "$OUT/estate-file.txt" | grep -q x86-64
+dry() {
+  wicked-installer install wicked-studio wicked-crew --dry-run > "$OUT/dry.txt" 2>&1 || exit 1
+  [ "$(grep -c "^Would install crew's part of the local Kubernetes cluster (wicked-core cluster install) \[dry-run\]\.$" "$OUT/dry.txt")" = 1 ] || exit 1
 }
-check 04-live-installs-crews-part-once live
-again() { set -e; wicked-installer install wicked-studio wicked-crew > "$OUT/again.txt" 2>&1; grep -q "Kubernetes for crew:" "$OUT/again.txt"; ! grep -q "Installed crew's part" "$OUT/again.txt" || exit 1; }
-check 05-second-run-already again
-kubectl get ns > "$OUT/namespaces.txt" 2>&1 || true
-echo "FAILS=$FAILS" | tee -a "$LOG"
-[ "$FAILS" -eq 0 ]
+check 04-dry-announces dry
+live() {
+  wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || exit 1
+  [ "$(grep -c "^Installed crew's part of the .* cluster (pod process limit and NetworkPolicy enforcement proven by wicked-core)\.$" "$OUT/live.txt")" = 1 ] || exit 1
+  [ -x "$HOME/.local/bin/wicked-estate" ] || exit 1
+  local f; f=$(file "$HOME/.local/bin/wicked-estate") || exit 1
+  grep -q 'x86-64' <<<"$f" || exit 1
+}
+check 05-live-installs-crews-part-once live
+again() {
+  wicked-installer install wicked-studio wicked-crew > "$OUT/again.txt" 2>&1 || exit 1
+  [ "$(grep -c '^Kubernetes for crew: .*\.$' "$OUT/again.txt")" = 1 ] || exit 1
+  [ "$(grep -c "^Installed crew's part" "$OUT/again.txt")" = 0 ] || exit 1
+  [ "$(grep -c '^Kubernetes for crew is not ready' "$OUT/again.txt")" = 0 ] || exit 1
+}
+check 06-second-run-already again
+echo "ALL PASSED" | tee -a "$LOG"

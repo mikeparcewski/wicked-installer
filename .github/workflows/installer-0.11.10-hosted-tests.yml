@@ -31,7 +31,9 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = Linux && test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(node --version)" = "v$PACK_NODE"
           test "$(npm --version)" = 11.21.3
           npm ci
           npm run build
@@ -76,13 +78,22 @@ jobs:
       - name: run ${{ matrix.part }}
         env: { SKIP_NODE: '1' }
         run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = macOS && test "$(uname -m)" = arm64
+          test "$(node --version)" = "v$RUN_NODE"
+          B5="$(brew --prefix)/bin/bash"; "$B5" -c 'shopt -s inherit_errexit'
           case "${{ matrix.part }}" in
-            t7-names) bash in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
-            t7-picker) bash in/t7-guest.sh picker "$PWD/in" "$PWD/out" ;;
-            t8-fault) bash in/t8-guest.sh fault "$PWD/in" "$PWD/out" ;;
-            t8-over-crew) bash in/t8-guest.sh over-crew "$PWD/in" "$PWD/out" ;;
+            t7-names) "$B5" in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
+            t7-picker) "$B5" in/t7-guest.sh picker "$PWD/in" "$PWD/out" ;;
+            t8-fault) "$B5" in/t8-guest.sh fault "$PWD/in" "$PWD/out" ;;
+            t8-over-crew) "$B5" in/t8-guest.sh over-crew "$PWD/in" "$PWD/out" ;;
           esac
-      - if: always()
+      - id: redaction
+        if: always()
+        name: no sign-in link or token in what is uploaded
+        run: |
+          if grep -rEn '([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^R[:space:]]' out; then echo "unredacted value found: not uploading"; exit 1; fi
+      - if: always() && steps.redaction.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'out-${{ matrix.part }}', path: out, retention-days: 7 }
 
@@ -102,10 +113,20 @@ jobs:
       - name: run ${{ matrix.part }}
         env: { SKIP_NODE: '1' }
         run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = Linux && test "$(uname -m)" = x86_64
+          test "$(node --version)" = "v$RUN_NODE"
           case "${{ matrix.part }}" in
             t9-names) bash in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
             t9-cluster) bash in/t9-cluster.sh "$PWD/in" "$PWD/out" ;;
           esac
-      - if: always()
+      - id: redaction
+        if: always()
+        name: no sign-in link, token or kubeconfig in what is uploaded
+        run: |
+          if grep -rEn '([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^R[:space:]]' out; then echo "unredacted value found: not uploading"; exit 1; fi
+          if grep -rlE 'client-key-data|client-certificate-data|BEGIN (RSA |EC )?PRIVATE KEY' out; then echo "key material found: not uploading"; exit 1; fi
+          if find out -type f -size +5M | grep -q .; then echo "large file in out/ (binary?): not uploading"; exit 1; fi
+      - if: always() && steps.redaction.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'out-${{ matrix.part }}', path: out, retention-days: 7 }
