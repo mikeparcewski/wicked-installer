@@ -7,13 +7,14 @@
 #   served.txt     package versions npm served at run time
 #   *.exit         recorded exit codes ("status exit 1")
 #   sha256sum-amd64.txt   the k3s release's public checksum list (t9 only)
+#   live-diag.txt  t9-cluster step 05: fixed words, counts, yes/no, bare snake_case codes (never installer text)
 # Plus, generated here: SHA256SUMS (sum of every file left in <out>, so the full evidence stays bound to the run
 # without being published) and SUMMARY.txt (counts of PASS and FAIL lines, and whether the run stopped).
 set -uo pipefail
 OUT=${1:?out}; PUB=${2:?public}
 mkdir -p "$PUB" || exit 1
 [ -d "$OUT" ] || { echo "no $OUT: publishing an empty summary"; printf 'pass 0\nfail 0\nstopped unknown\nout missing\n' > "$PUB/SUMMARY.txt"; exit 0; }
-for f in steps.txt platform.txt served.txt sha256sum-amd64.txt; do
+for f in steps.txt platform.txt served.txt sha256sum-amd64.txt live-diag.txt; do
   [ -f "$OUT/$f" ] && { cp "$OUT/$f" "$PUB/$f" || exit 1; }
 done
 for f in "$OUT"/*.exit; do [ -f "$f" ] && { cp "$f" "$PUB/" || exit 1; }; done

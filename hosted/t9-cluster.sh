@@ -95,12 +95,33 @@ dry() {
   [ "$(grep -c "^Would install crew's part of the local Kubernetes cluster (wicked-core cluster install) \[dry-run\]\.$" "$OUT/dry.txt")" = 1 ] || exit 1
 }
 check 04-dry-announces dry
+# live-diag.txt (published): fixed words, counts, yes/no and bare snake_case codes only; never live.txt's text.
 live() {
-  wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || exit 1
-  [ "$(grep -c "^Installed crew's part of the .* cluster (pod process limit and NetworkPolicy enforcement proven by wicked-core)\.$" "$OUT/live.txt")" = 1 ] || exit 1
-  [ -x "$HOME/.local/bin/wicked-estate" ] || exit 1
-  local f; f=$(file "$HOME/.local/bin/wicked-estate") || exit 1
-  grep -q 'x86-64' <<<"$f" || exit 1
+  local rc=0 D=$OUT/live-diag.txt e=$HOME/.local/bin/wicked-estate f=""
+  wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || rc=$?
+  n() { grep -c "$1" "$OUT/live.txt" || true; }
+  {
+    echo "installer-exit $rc"
+    echo "cluster-installed-exact $(n "^Installed crew's part of the .* cluster (pod process limit and NetworkPolicy enforcement proven by wicked-core)\.$")"
+    echo "cluster-installed-any $(n "^Installed crew's part")"
+    echo "cluster-already $(n '^Kubernetes for crew: ')"
+    echo "cluster-guessed-context $(n 'The installer chose the .* context by its name')"
+    echo "cluster-not-ready $(n '^Kubernetes for crew is not ready')"
+    echo "cluster-refused $(n '^wicked-core cluster install refused')"
+    echo "cluster-timeout $(n '^wicked-core cluster install did not finish')"
+    echo "cluster-no-kubectl $(n '^No local Kubernetes yet')"
+    echo "crew-pending $(n "^Installed, but Wicked Crew can't run jobs yet")"
+    grep -E "^(Kubernetes for crew|wicked-core cluster install)" "$OUT/live.txt" \
+      | perl -ne 'print "code $1\n" while /(?<![\/\w.@=:-])([a-z]+(?:_[a-z]+)+)(?![\w\/.@=:-])/g' | sort -u | head -20 || true
+    if [ -L "$e" ]; then echo "estate-symlink yes"; else echo "estate-symlink no"; fi
+    if [ -x "$e" ]; then echo "estate-executable yes"; else echo "estate-executable no"; fi
+    [ ! -e "$e" ] || f=$(file "$e") || f=""
+    if grep -q 'x86-64' <<<"$f"; then echo "estate-file-x86-64 yes"; else echo "estate-file-x86-64 no"; fi
+  } > "$D"
+  [ "$rc" = 0 ] || { echo "failed-check installer-exit" >> "$D"; exit 1; }
+  [ "$(n "^Installed crew's part of the .* cluster (pod process limit and NetworkPolicy enforcement proven by wicked-core)\.$")" = 1 ] || { echo "failed-check cluster-installed-once" >> "$D"; exit 1; }
+  [ -x "$e" ] || { echo "failed-check estate-executable" >> "$D"; exit 1; }
+  grep -q 'x86-64' <<<"$f" || { echo "failed-check estate-x86-64" >> "$D"; exit 1; }
 }
 check 05-live-installs-crews-part-once live
 again() {
