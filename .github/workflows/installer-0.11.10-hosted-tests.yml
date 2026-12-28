@@ -41,21 +41,9 @@ jobs:
           npm run build
           npm pack --ignore-scripts --json > ../pack.json
           test -f wicked-installer-0.11.10.tgz
-      - name: equal to the slot's package (files, bytes, integrity, version)
-        run: |
-          set -euo pipefail
-          . harness/hosted/slot.env
-          mkdir x
-          tar -xzf src/wicked-installer-0.11.10.tgz -C x
-          (cd x; find . -type f | sort | xargs sha256sum) > runner-manifest.txt
-          diff <(awk '{print $1, $2}' harness/hosted/slot-manifest.txt) <(awk '{print $1, $2}' runner-manifest.txt)
-          test "$(wc -l < runner-manifest.txt | tr -d ' ')" = "$SLOT_FILES"
-          test "$(node -p 'require("./x/package/package.json").version')" = "$SLOT_VERSION"
-          integrity="sha512-$(openssl dgst -sha512 -binary src/wicked-installer-0.11.10.tgz | openssl base64 -A)"
-          echo "runner integrity $integrity"; echo "slot integrity   $SLOT_INTEGRITY"
-          test "$(node -p 'require("./pack.json")[0].integrity')" = "$integrity"
-          test "$integrity" = "$SLOT_INTEGRITY"
-          sha256sum src/wicked-installer-0.11.10.tgz
+      - name: equal to the slot's package (count, names, hashes, version, integrity, archive sha256)
+        # Both manifests are sorted by path in the C locale at compare time (run 52360299236 failed on line order only).
+        run: bash harness/hosted/compare-pack.sh src/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt pack.json
       - name: inputs for the parts
         run: |
           set -euo pipefail
