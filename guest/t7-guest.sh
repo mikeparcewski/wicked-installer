@@ -43,7 +43,23 @@ platform() {
 . "$IN/expected.env"
 { sw_vers 2>/dev/null || cat /etc/os-release; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
-crew_version() { local v; v=$(wicked-crew --version) || return 1; grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" | head -1; }
+crew_version() { local v; v=$(wicked-crew --version) || return 1; [[ $v =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1; echo "${BASH_REMATCH[1]}"; }
+# status <file> <id...>: `wicked-installer status` exits 1 when wicked-garden is on no host (expected on a runner
+# without Claude Code; src/index.ts runStatus sets exitCode 1 then). Record the code; judge the content:
+# exit 0, or exit 1 with that one stated reason and nothing broken; every given id listed as installed.
+status() {
+  local file=$1; shift; local rc=0 id
+  wicked-installer status > "$file" 2>&1 || rc=$?
+  echo "status exit $rc" >> "$file.exit"
+  case "$rc" in
+    0) ;;
+    1) grep -q '^wicked-garden: .*not installed on any host' "$file" || { echo "status exit 1 for another reason"; return 1; }
+       local body; body=$(sed 's/  (status exits 1 when it is installed on no host, or broken on any)//' "$file") || return 1   # drop the hint text
+       if grep -qiE 'broken|unreadable|partially registered' <<<"$body"; then echo "status reports a broken install"; return 1; fi ;;
+    *) echo "status exit $rc"; return 1 ;;
+  esac
+  for id in "$@"; do grep -Eq "^  ✓ installed( \(bundled\))?  $id( |\$)" "$file" || { echo "$id not listed as installed"; return 1; }; done
+}
 
 node_step() {
   if [ "${SKIP_NODE:-}" = 1 ]; then
@@ -99,7 +115,7 @@ if [ "$PART" = names ]; then
   live() { wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || exit 1; }
   check 05-live live
   after() {
-    wicked-installer status > "$OUT/status.txt" 2>&1 || exit 1
+    status "$OUT/status.txt" wicked-crew wicked-vault wicked-estate || exit 1
     npm ls -g --depth=0 > "$OUT/npm-global.txt" 2>&1 || exit 1
     [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
     grep -q "wicked-vault@$EXPECT_VAULT" "$OUT/npm-global.txt" || exit 1
@@ -142,7 +158,7 @@ if [ "$PART" = picker ]; then
     done
     if grep -q "Auto-added dependencies" "$OUT/picker.txt"; then echo "a chosen product was auto-added"; exit 1; fi
     [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
-    wicked-installer status > "$OUT/status.txt" 2>&1 || exit 1
+    status "$OUT/status.txt" wicked-estate wicked-bus wicked-vault wicked-interactive wicked-crew || exit 1
   }
   check 05-all-eight-installed picked
 fi

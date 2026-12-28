@@ -43,7 +43,23 @@ platform() {
 { sw_vers; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
 API=http://127.0.0.1:7701/api/v1
-crew_version() { local v; v=$(wicked-crew --version) || return 1; grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" | head -1; }
+crew_version() { local v; v=$(wicked-crew --version) || return 1; [[ $v =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1; echo "${BASH_REMATCH[1]}"; }
+# status <file> <id...>: `wicked-installer status` exits 1 when wicked-garden is on no host (expected on a runner
+# without Claude Code; src/index.ts runStatus sets exitCode 1 then). Record the code; judge the content:
+# exit 0, or exit 1 with that one stated reason and nothing broken; every given id listed as installed.
+status() {
+  local file=$1; shift; local rc=0 id
+  wicked-installer status > "$file" 2>&1 || rc=$?
+  echo "status exit $rc" >> "$file.exit"
+  case "$rc" in
+    0) ;;
+    1) grep -q '^wicked-garden: .*not installed on any host' "$file" || { echo "status exit 1 for another reason"; return 1; }
+       local body; body=$(sed 's/  (status exits 1 when it is installed on no host, or broken on any)//' "$file") || return 1   # drop the hint text
+       if grep -qiE 'broken|unreadable|partially registered' <<<"$body"; then echo "status reports a broken install"; return 1; fi ;;
+    *) echo "status exit $rc"; return 1 ;;
+  esac
+  for id in "$@"; do grep -Eq "^  ✓ installed( \(bundled\))?  $id( |\$)" "$file" || { echo "$id not listed as installed"; return 1; }; done
+}
 jget() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=new Function("j","return ("+process.argv[1]+")")(j);console.log(typeof v==="object"?JSON.stringify(v):String(v))})' "$1"; }
 
 node_step() {
@@ -85,11 +101,12 @@ if [ "$PART" = fault ]; then
   check 04-0119-ends-normally-without-crew old
   repair() {
     npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
-    wicked-installer status > "$OUT/status-before.txt" 2>&1 || exit 1
+    status "$OUT/status-before.txt" || exit 1
+    if grep -Eq '^  ✓ installed  wicked-crew( |$)' "$OUT/status-before.txt"; then echo "status lists Crew as installed before the repair"; exit 1; fi
     wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1 || exit 1
     [ "$(grep -c '^→ Wicked Crew' "$OUT/0111x.txt")" = 1 ] || exit 1
     [ "$(crew_version)" = "$EXPECT_CREW" ] || { echo "Crew is not at $EXPECT_CREW"; exit 1; }
-    wicked-installer status > "$OUT/status-after.txt" 2>&1 || exit 1
+    status "$OUT/status-after.txt" wicked-crew || exit 1
   }
   check 05-01110-adds-crew repair
 fi

@@ -31,7 +31,9 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = Linux && test "$(uname -m)" = x86_64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           test "$(node --version)" = "v$PACK_NODE"
           test "$(npm --version)" = 11.21.3
@@ -43,8 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           . harness/hosted/slot.env
-          mkdir x && tar -xzf src/wicked-installer-0.11.10.tgz -C x
-          (cd x && find . -type f | sort | xargs sha256sum) > runner-manifest.txt
+          mkdir x
+          tar -xzf src/wicked-installer-0.11.10.tgz -C x
+          (cd x; find . -type f | sort | xargs sha256sum) > runner-manifest.txt
           diff <(awk '{print $1, $2}' harness/hosted/slot-manifest.txt) <(awk '{print $1, $2}' runner-manifest.txt)
           test "$(wc -l < runner-manifest.txt | tr -d ' ')" = "$SLOT_FILES"
           test "$(node -p 'require("./x/package/package.json").version')" = "$SLOT_VERSION"
@@ -57,10 +60,11 @@ jobs:
         run: |
           set -euo pipefail
           s=$(sha256sum src/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
-          mkdir in && cp src/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh runner-manifest.txt pack.json in/
+          mkdir in
+          cp src/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh runner-manifest.txt pack.json in/
           sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: in, path: in, retention-days: 7 }
+        with: { name: in, path: in, retention-days: 1 }   # only passes the package and scripts to the next jobs
 
   macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8; each part on a fresh runner
     needs: pack
@@ -76,10 +80,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '${{ env.RUN_NODE }}' }
       - name: run ${{ matrix.part }}
+        timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
         env: { SKIP_NODE: '1' }
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = macOS && test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$(uname -m)" = arm64
           test "$(node --version)" = "v$RUN_NODE"
           B5="$(brew --prefix)/bin/bash"; "$B5" -c 'shopt -s inherit_errexit'
           case "${{ matrix.part }}" in
@@ -88,14 +95,16 @@ jobs:
             t8-fault) "$B5" in/t8-guest.sh fault "$PWD/in" "$PWD/out" ;;
             t8-over-crew) "$B5" in/t8-guest.sh over-crew "$PWD/in" "$PWD/out" ;;
           esac
-      - id: redaction
+      - id: publish
         if: always()
-        name: no sign-in link or token in what is uploaded
+        name: public folder from the allowlist only, then the redaction gate
         run: |
-          if grep -rEn '([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^R[:space:]]' out; then echo "unredacted value found: not uploading"; exit 1; fi
-      - if: always() && steps.redaction.outcome == 'success'
+          B5="$(brew --prefix)/bin/bash"
+          "$B5" in/publish-allowlist.sh out public || exit 1
+          "$B5" in/redact-gate.sh public || exit 1
+      - if: always() && steps.publish.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'out-${{ matrix.part }}', path: out, retention-days: 7 }
+        with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }
 
   linux:   # T9 on the real platform, Linux x64: clean install without a cluster, and with k3s on the runner
     needs: pack
@@ -111,22 +120,24 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '${{ env.RUN_NODE }}' }
       - name: run ${{ matrix.part }}
+        timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
         env: { SKIP_NODE: '1' }
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = Linux && test "$(uname -m)" = x86_64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
           test "$(node --version)" = "v$RUN_NODE"
           case "${{ matrix.part }}" in
             t9-names) bash in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
             t9-cluster) bash in/t9-cluster.sh "$PWD/in" "$PWD/out" ;;
           esac
-      - id: redaction
+      - id: publish
         if: always()
-        name: no sign-in link, token or kubeconfig in what is uploaded
+        name: public folder from the allowlist only, then the redaction gate
         run: |
-          if grep -rEn '([?&#](token|access_token|code|key|auth|secret|session|signin|t)=)[^R[:space:]]' out; then echo "unredacted value found: not uploading"; exit 1; fi
-          if grep -rlE 'client-key-data|client-certificate-data|BEGIN (RSA |EC )?PRIVATE KEY' out; then echo "key material found: not uploading"; exit 1; fi
-          if find out -type f -size +5M | grep -q .; then echo "large file in out/ (binary?): not uploading"; exit 1; fi
-      - if: always() && steps.redaction.outcome == 'success'
+          bash in/publish-allowlist.sh out public || exit 1
+          bash in/redact-gate.sh public || exit 1
+      - if: always() && steps.publish.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'out-${{ matrix.part }}', path: out, retention-days: 7 }
+        with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }
