@@ -25,7 +25,8 @@ n_slot=$(wc -l < "$w/slot.sorted" | tr -d ' ') || exit 1
 n_run=$(wc -l < "$w/runner.sorted" | tr -d ' ') || exit 1
 [ "$n_slot" = "$SLOT_FILES" ] || { echo "slot manifest has $n_slot files, slot.env says $SLOT_FILES"; exit 1; }
 [ "$n_run" = "$SLOT_FILES" ] || { echo "runner package has $n_run files, expected $SLOT_FILES"; exit 1; }
-ver=$(node -p 'require(process.argv[1]).version' "$w/x/package/package.json") || exit 1
+# JSON files are read by path (fs), never through require(), which would treat a bare name as a package.
+ver=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version' "$w/x/package/package.json") || exit 1
 [ "$ver" = "$SLOT_VERSION" ] || { echo "version $ver, expected $SLOT_VERSION"; exit 1; }
 b64=$(openssl dgst -sha512 -binary "$TGZ" > "$w/sha512.bin" && openssl base64 -A -in "$w/sha512.bin") || { echo "cannot compute sha512"; exit 1; }
 integrity="sha512-$b64"
@@ -35,7 +36,7 @@ echo "files $n_run (equal names and hashes)"; echo "version $ver"
 echo "runner integrity $integrity"; echo "slot integrity   $SLOT_INTEGRITY"
 echo "runner sha256 $sha"; echo "slot sha256   $SLOT_SHA256"
 if [ -n "$PACKJSON" ]; then
-  npmint=$(node -p 'require(process.argv[1])[0].integrity' "$PACKJSON") || exit 1
+  npmint=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[0].integrity' "$PACKJSON") || exit 1
   [ "$npmint" = "$integrity" ] || { echo "npm reported integrity $npmint, computed $integrity"; exit 1; }
 fi
 [ "$integrity" = "$SLOT_INTEGRITY" ] || { echo "integrity differs from the slot's"; exit 1; }
