@@ -127,6 +127,20 @@ test("the retry line survives a POSIX shell: a path with $, a quote or a space r
   assert.equal(shellQuote('C:\\Users\\a b\\"x"', "win32"), '"C:\\Users\\a b\\""x"""');
 });
 
+// installer#96: cmd.exe expands %NAME% (and !NAME!) inside double quotes too, so no line can carry such a path.
+test("the retry line on Windows lists the arguments when a path holds % or !, and stays a line otherwise", () => {
+  const bad = (cli) => ({ cli: cli.cli, displayName: cli.displayName, status: 1, present: true, parsed: false, entries: [], rawTail: "" });
+  const retry = (claudeHome, platform) => quiet(() => hostSkillsStep(["wicked-bus"], { ...FLAGS, claudeHomes: [claudeHome] }, { hosts: () => [host("claude", "Claude Code")], run: bad, platform }))[0];
+  for (const odd of ["C:\\100%USERNAME%\\claude", "C:\\wow!PATH!\\claude"]) {
+    const line = retry(odd, "win32");
+    assert.doesNotMatch(line, /`node /, line);
+    const listed = JSON.parse(line.match(/node with the arguments (\[.*\]) \(/)[1]);
+    assert.deepEqual(listed, cliScriptArgs(host("claude", "Claude Code"), ["wicked-bus"], { ...FLAGS, claudeHomes: [odd] }, true));
+    assert.match(retry(odd, "linux"), /run `node .*`$/, "POSIX single quotes keep both characters");
+  }
+  assert.ok(retry("C:\\a b\\claude", "win32").endsWith('--claude-home "C:\\a b\\claude"`'));
+});
+
 // installer#87, DES B (approved 2026-11-27): one rule on all five hosts. A same-named skill dir this installer's marker
 // does not record is MOVED to <host home>/wicked-installer/kept-skills/ (content intact), then the skill installs.
 test("Claude's real script moves a foreign same-named skill dir aside, and the step says where it went", { skip: process.platform === "win32" ? "POSIX fixture paths" : false }, () => {

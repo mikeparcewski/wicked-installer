@@ -252,6 +252,29 @@ test("central uninstall: dispatches all hosts and unregisters the Claude plugin 
   } finally { rmSync(w.home, { recursive: true, force: true }); }
 });
 
+// installer#131: install without the Claude Code CLI writes plugins/<id> and registers nothing.
+test("central uninstall: a bare plugin copy is named and left in place, never reported as nothing installed", () => {
+  const w = world();
+  try {
+    const copy = join(w.home, ".claude", "plugins", "wicked-garden");
+    mkdirSync(join(copy, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(copy, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "wicked-garden", version: "1.2.3" }));
+    const args = ["uninstall", "wicked-garden", "--cli=claude", "--claude-home", join(w.home, ".claude")];
+    const first = run(w, "central", [...args, "--json"]); assert.equal(first.status, 0, first.out);
+    const [report] = json(first).hosts[0].reports;
+    assert.match(report.message, /not registered with Claude Code .*, but a bare copy is left$/);
+    assert.deepEqual(report.removed, []);
+    assert.deepEqual(report.notes, [`a bare copy is left at ${copy}; Claude Code does not load it. The installer cannot tell who put it there; delete that folder to remove it`]);
+    const human = run(w, "central", args);
+    assert.ok(human.stdout.includes(`a bare copy is left at ${copy}`), human.out);
+    assert.ok(existsSync(join(copy, ".claude-plugin", "plugin.json")), "the copy is not deleted");
+    rmSync(copy, { recursive: true });
+    const [gone] = json(run(w, "central", [...args, "--json"])).hosts[0].reports;
+    assert.match(gone.message, /: not installed on Claude Code /);
+    assert.deepEqual(gone.notes, []);
+  } finally { rmSync(w.home, { recursive: true, force: true }); }
+});
+
 test("uninstall codex: MCP removal requires a direct config entry and preserves plugin launchers", () => {
   for (const mode of ["config", "launcher", "plugin"]) {
     const w = world();
