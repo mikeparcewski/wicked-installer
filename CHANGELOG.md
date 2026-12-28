@@ -7,7 +7,7 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [0.11.10] - RELEASE-DATE
 
-One repair. Nothing else changes from 0.11.9.
+One repair, and a note on a known limit in the install guide. Nothing else changes from 0.11.9.
 
 ### Fixed
 
@@ -17,6 +17,13 @@ One repair. Nothing else changes from 0.11.9.
 
 **If you chose several products with 0.11.9 or older:** run `npx wicked-installer@latest status` to see what is installed, then
 install what is missing, for example `npx wicked-installer@latest install wicked-crew`.
+
+### Known limits
+
+- When you choose several products at once, a product can be installed before one it needs: Garden before Vault, or
+  Crew before Garden or Estate. If one of them then fails, the run carries on and you can be left with a partial install.
+  To avoid this, name only the product you want and let the installer add what it needs, or install the needed product
+  first in a run of its own (Vault before Garden; Garden and Estate before Crew).
 
 ## [0.11.9] - 2026-12-17
 
