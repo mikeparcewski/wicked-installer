@@ -391,22 +391,13 @@ export async function dispatchToClis(
   // leaves no "ready … (Claude Code)" row (first-run C5).
   const hostsFor = (productId: string): string[] =>
     results.filter((r) => r.present && r.entries.some((e) => e.productId === productId && e.success && !e.skipped)).map((r) => r.cli);
-  const gardenFailed = gardenForCrew(productIds, flags);
+  const crewRun = crewSteps(productIds, flags);
   const rows = readinessFor(productIds, results.filter((r) => r.present).map((r) => r.cli), flags, hookAdapter, hostsFor);
   const pending = renderReadiness(
     rows,
     flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):",
   );
-  const crew = crewStateOf(productIds, rows);
-
-  if (hadFailure || gardenFailed) {
-    console.log(chalk.red(hadFailure ? "\nOne or more installations failed. See the summary above." : "\nThe wicked-garden step for crew failed. See above."));
-    // A failed host (say, Claude Code's plugin registration) need not stop Studio: say so when crew is ready.
-    if (!flags.dryRun && crew === "ready" && !gardenFailed) console.log(`${chalk.green("Wicked Crew is ready all the same. Start Wicked Studio:")}\n${startStudioLines()}`);
-    return 1;
-  }
-  console.log(doneLine(flags, pending, crew));
-  return 0;
+  return finishRun("scripts", { flags, failures: hadFailure ? 1 : 0, crew: crewRun, pending, crewState: crewStateOf(productIds, rows) });
 }
 
 /** The detected hosts whose install script ships beside this one (the interactive path's offer rule). */
@@ -504,16 +495,88 @@ export function gardenStep(productIds: string[], flags: Pick<DispatchFlags, "dry
   return false;
 }
 
-/** After the products are in place, before readiness: make crew's garden visible to crew (B3). True when it failed. */
-function gardenForCrew(productIds: string[], flags: DispatchFlags): boolean {
-  const failed = gardenStep(productIds, flags);
+/**
+ * What crew's own steps did after the products were placed: the garden step (B3) and crew's part of the local
+ * cluster. `clusterFailed` = the engine ran and refused or timed out (never a skip: no kubectl, a guessed
+ * context, a cluster that is not ready, a dry run). `clusterRequested` = the operator named the cluster
+ * (WICKED_K8S_ADMIN_CONTEXT) for a real install of crew, so a failure there is the run's failure.
+ */
+export interface CrewSteps { gardenFailed: boolean; clusterFailed: boolean; clusterRequested: boolean }
+
+/** The line that says what a failed cluster step leaves undone and what to do (the summary above says what was installed). */
+export const CLUSTER_PARTIAL_LINE = "Crew's part of the local Kubernetes cluster was NOT installed, so Wicked Crew can't run governed jobs yet. " +
+  "Fix the reason above, then run `npx wicked-installer install wicked-crew` again.";
+
+/** The closing line when crew's part of the cluster failed on a cluster the installer picked: never "Done!". */
+export const CLUSTER_NOT_DONE_LINE = "\nNot done: crew's part of the local Kubernetes cluster was not installed (see above). " +
+  "Wicked Crew can't run governed jobs until it is.";
+
+/** After the products are in place, before readiness: crew's garden (B3), then crew's part of the local cluster. */
+export function crewSteps(
+  productIds: string[],
+  flags: Pick<DispatchFlags, "dryRun" | "sourceRoot">,
+  deps: { garden?: typeof gardenStep; cluster?: typeof ensureClusterForCrew; env?: NodeJS.ProcessEnv } = {},
+): CrewSteps {
+  const env = deps.env ?? process.env;
+  const gardenFailed = (deps.garden ?? gardenStep)(productIds, flags);
   // Crew's governed seats run in pods on a local cluster: install crew's part of it when the cluster can
   // hold seats (the engine's install proves the pod process limit and NetworkPolicy enforcement).
   // Judged and run in crew's own environment (its PATH), as readiness judges crew's needs.
-  const k = ensureClusterForCrew({ productIds, dryRun: flags.dryRun, env: crewEnv(process.env, process.platform), warn: (line) => console.log(chalk.yellow(`\n${line}`)) });
-  if (k.action === "failed" || k.action === "skipped") console.log(chalk.yellow(`\n${k.message}`));
+  const k = (deps.cluster ?? ensureClusterForCrew)({ productIds, dryRun: flags.dryRun, env: crewEnv(env, process.platform), warn: (line) => console.log(chalk.yellow(`\n${line}`)) });
+  const clusterFailed = k.action === "failed";
+  if (clusterFailed) console.log(`${chalk.red(`\n${k.message}`)}\n${chalk.yellow(CLUSTER_PARTIAL_LINE)}`);
+  else if (k.action === "skipped") console.log(chalk.yellow(`\n${k.message}`));
   else if (k.message) console.log(chalk.dim(`\n${k.message}`));
-  return failed;
+  // Requested = the operator named the cluster AND the installer actually ran crew's part of it (a failed or completed
+  // `wicked-core cluster install`); a skip, a guessed context or a dry run never counts.
+  const attempted = k.action === "failed" || k.action === "installed";
+  const clusterRequested = attempted && !flags.dryRun && productIds.includes("wicked-crew") && (env.WICKED_K8S_ADMIN_CONTEXT ?? "").trim() !== "";
+  return { gardenFailed, clusterFailed, clusterRequested };
+}
+
+/** True when crew's steps fail the run: a failed garden step, or a failed cluster step the operator asked for. */
+export function crewStepsFailed(c: CrewSteps): boolean {
+  return c.gardenFailed || (c.clusterFailed && c.clusterRequested);
+}
+
+/** The red closing line for a failed crew step (the garden first: it was the first to run). */
+export function crewStepsFailureLine(c: CrewSteps): string {
+  return c.gardenFailed
+    ? "\nThe wicked-garden step for crew failed. See above."
+    : "\nCrew's part of the cluster you named (WICKED_K8S_ADMIN_CONTEXT) was not installed. See above.";
+}
+
+/**
+ * The end of a run, one rule for the three install paths (scripts, legacy direct, direct `install <ids>`): exit 1 on a
+ * failed installation or a failed crew step; otherwise the done line (pending stays exit 0). Returns the exit code.
+ */
+export function finishRun(
+  mode: "scripts" | "legacy" | "direct",
+  o: { flags: Pick<DispatchFlags, "dryRun">; failures: number; crew: CrewSteps; pending: number; crewState: CrewState },
+): number {
+  const crewFailed = crewStepsFailed(o.crew);
+  if (o.flags.dryRun && mode === "direct" && (o.failures > 0 || crewFailed)) {
+    console.log(chalk.red(`\nDry run finished with ${o.failures + (crewFailed ? 1 : 0)} problem(s); nothing was written.`));
+    return 1;
+  }
+  if (o.failures > 0 || crewFailed) {
+    const head = o.failures === 0
+      ? crewStepsFailureLine(o.crew)
+      : mode === "scripts" ? "\nOne or more installations failed. See the summary above."
+      // The direct path counted its failed garden step as one more failed installation (kept).
+      : `\n${o.failures + (mode === "direct" && crewFailed ? 1 : 0)} installation(s) failed. Check output above for details.`;
+    console.log(chalk.red(head));
+    // A failed host (say, Claude Code's plugin registration) need not stop Studio: say so when crew is ready.
+    if (mode === "scripts" && !o.flags.dryRun && o.crewState === "ready" && !crewFailed && !o.crew.clusterFailed) console.log(`${chalk.green("Wicked Crew is ready all the same. Start Wicked Studio:")}\n${startStudioLines()}`);
+    return 1;
+  }
+  // A failed cluster step the operator did not name stays exit 0, but the run is not done, whatever readiness says.
+  if (o.crew.clusterFailed && !o.flags.dryRun) {
+    console.log(chalk.yellow(CLUSTER_NOT_DONE_LINE));
+    return 0;
+  }
+  console.log(doneLine(o.flags, o.pending, o.crewState));
+  return 0;
 }
 
 /** A plugin's registration outcome in the same vocabulary the scripts report. */
@@ -792,14 +855,10 @@ async function legacyInstall(selection: UserSelection, flags: DispatchFlags): Pr
   }
 
   // The direct path registers plugins with Claude Code; every other product is machine-wide.
-  const gardenFailed = gardenForCrew(all.map((p) => p.id), flags);
+  const crewRun = crewSteps(all.map((p) => p.id), flags);
   const rows = readinessFor(all.map((p) => p.id), ["claude"], flags, undefined, directHostsFor(results));
   const pending = renderReadiness(rows, flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):");
-  if (failures.length > 0 || gardenFailed) {
-    console.log(chalk.red(failures.length > 0 ? `\n${failures.length} installation(s) failed. Check output above for details.` : "\nThe wicked-garden step for crew failed. See above."));
-    process.exit(1);
-  }
-  console.log(doneLine(flags, pending, crewStateOf(all.map((p) => p.id), rows)));
+  if (finishRun("legacy", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf(all.map((p) => p.id), rows) }) !== 0) process.exit(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -920,26 +979,14 @@ async function runInstallDirect(productIds: string[], flags: DispatchFlags): Pro
   const results = await installDirectly([...added, ...selected], flags);
   const failures = results.filter((r) => !r.success && !r.skipped);
   hostSkillsStep(results.filter((r) => r.success && !r.skipped).map((r) => r.productId), flags);
-  if (gardenForCrew([...added, ...selected].map((p) => p.id), flags)) failures.push({ productId: "wicked-garden", success: false, skipped: false, message: "the wicked-garden step for crew failed" });
+  const crewRun = crewSteps([...added, ...selected].map((p) => p.id), flags);
   const rows = readinessFor([...added, ...selected].map((p) => p.id), ["claude"], flags, undefined, directHostsFor(results));
   const pending = renderReadiness(
     rows,
     flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):",
   );
 
-  if (flags.dryRun) {
-    if (failures.length > 0) {
-      console.log(chalk.red(`\nDry run finished with ${failures.length} problem(s); nothing was written.`));
-      process.exit(1);
-    }
-    console.log(doneLine(flags, pending, crewStateOf([...added, ...selected].map((p) => p.id), rows)));
-    return;
-  }
-  if (failures.length > 0) {
-    console.log(chalk.red(`\n${failures.length} installation(s) failed. Check output above for details.`));
-    process.exit(1);
-  }
-  console.log(doneLine(flags, pending, crewStateOf([...added, ...selected].map((p) => p.id), rows)));
+  if (finishRun("direct", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf([...added, ...selected].map((p) => p.id), rows) }) !== 0) process.exit(1);
 }
 
 /** Worst-first: the aggregate across config dirs is the lowest-ranked state. */

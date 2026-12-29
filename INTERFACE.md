@@ -5,7 +5,7 @@
 For setup, see [Installer commands and host setup](docs/cli.md).
 For the central installer, see [how it chooses dependencies and checks readiness](docs/architecture.md#read-a-plan).
 The host script contract below applies to per-CLI integrations. A direct
-[product install](src/index.ts#L890) can use the central acquisition path.
+[product install](src/index.ts#L949) can use the central acquisition path.
 For examples of tested behavior, see [Coverage and limits](docs/whats-tested.md).
 
 **Status:** v1 is the shipped, de-facto convention. **`src/install-codex.ts` is the SINGLE normative reference implementation** — the one file you read to see the v1 install flow, flag surface, staging, skills handling, marker, and report envelope in working code. v1.1 is a set of additive, opt-in extensions specified normatively **by this document plus the JSON schemas in `schemas/`** (not by any script): MCP wiring, verbs (`status`/`uninstall`), install-marker v2, hooks wiring, convergence, and central-picker integration. Use this document and the schemas for the v1.1 contract. Check the implementation for individual verbs. For example, the Codex script handles [uninstall](src/install-codex.ts#L2467) and directs [status](src/install-codex.ts#L2471) to the central installer.

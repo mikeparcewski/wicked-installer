@@ -21,8 +21,8 @@ download the installer. These examples name its version explicitly.
 They do not pin every product the installer will acquire.
 
 ```sh
-npx wicked-installer@0.11.9 install wicked-estate --dry-run
-npx wicked-installer@0.11.9 install wicked-crew wicked-interactive --dry-run
+npx wicked-installer@0.11.10 install wicked-estate --dry-run
+npx wicked-installer@0.11.10 install wicked-crew wicked-interactive --dry-run
 ```
 
 For Estate, look for the CLI and its MCP server. For the second command,
@@ -35,7 +35,7 @@ for a bundle. The direct command accepts product IDs.
    Vault. [Interactive](../registry.json#L163) can be installed separately.
    Recommended products do not automatically become requirements.
 2. The [resolver](../src/resolver.ts#L13) visits required IDs and returns
-   requested and added products separately. The [direct command](../src/index.ts#L890)
+   requested and added products separately. The [direct command](../src/index.ts#L949)
    rejects unknown or retired choices, checks the Garden pairing and
    prepares uv for Crew before installing.
 3. [Acquisition](../src/installer.ts#L75) depends on the product. Global

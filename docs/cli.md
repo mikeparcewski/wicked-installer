@@ -30,7 +30,7 @@ the plan. The interactive menu holds the [bundles](../README.md#bundles).
   matching can still need the network. For a disconnected machine, arrange
   packages and runtimes in advance.
 - To repeat a particular installer version, put its version after the package
-  name, as in `npx wicked-installer@0.11.9 list`. That selects the installer.
+  name, as in `npx wicked-installer@0.11.10 list`. That selects the installer.
   Products acquired from npm or release archives can change separately.
 
 For a walkthrough of the resolver, manual entries and readiness checks,
@@ -168,8 +168,11 @@ installation.
   components on a confirmed local cluster. When it inferred the target by
   name on Linux, it only prints the command. Confirm the context is on
   this computer first. To select it explicitly, set `WICKED_K8S_ADMIN_CONTEXT`
-  for the installer process. A missing cluster, failed install or down controller can
-  leave Crew pending even if npm succeeded. See [host setup](INSTALL.md).
+  for the installer process. When you name the context and the cluster install
+  runs, a failure or timeout gives exit code 1. With automatic selection you
+  can get a warning and exit code 0. Check readiness either way. A missing
+  cluster or a stopped controller can leave Crew pending even if npm succeeded.
+  See [host setup](INSTALL.md).
 
 A ready install still needs an account for each helper you intend to run.
 For a service, check [where helper login happens](architecture.md#sign-in-to-the-right-thing),

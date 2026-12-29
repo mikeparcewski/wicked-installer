@@ -38,3 +38,24 @@ test("first-run B2: quick-start and a bare `install wicked-crew` both pull wicke
   const order = [...r.added, ...r.selected].map((p) => p.id);
   assert.ok(order.indexOf("wicked-estate") < order.indexOf("wicked-crew"), order.join(","));
 });
+
+test("the custom picker's Studio and Crew both stay explicit, whichever is visited first", async () => {
+  const { listProducts } = await import("../dist/registry.js");
+  const picks = listProducts().map(p => p.id).filter(id => id === "wicked-studio" || id === "wicked-crew");
+  assert.equal(picks.length, 2);
+  for (const ids of [picks, [...picks].reverse()]) {
+    const r = resolve(ids);
+    assert.deepEqual(r.selected.map(p => p.id), picks);
+    assert.deepEqual(r.added.map(p => p.id).sort(), ["wicked-estate", "wicked-garden", "wicked-vault"]);
+    assert.deepEqual([...r.blocked, ...r.refused], []);
+  }
+});
+
+test("a nested request is explicit once, implicit Crew is retained and refusals still surface", () => {
+  const r = resolve(["wicked-studio", "wicked-garden", "wicked-garden", "wicked-testing", "unknown"]);
+  assert.deepEqual(r.selected.map(p => p.id).sort(), ["wicked-garden", "wicked-studio"]);
+  assert.deepEqual(r.added.map(p => p.id).sort(), ["wicked-crew", "wicked-estate", "wicked-vault"]);
+  assert.deepEqual(r.blocked, ["unknown"]);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0], /wicked-testing is retired/);
+});

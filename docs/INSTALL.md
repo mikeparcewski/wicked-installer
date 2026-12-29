@@ -1,6 +1,6 @@
 # Install Wicked Crew on macOS or Windows (WSL2)
 
-This guide is for wicked-installer 0.11.9 and wicked-crew 0.29.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
+This guide is for wicked-installer 0.11.10 and wicked-crew 0.29.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
 
 Wicked Crew is provided as-is. There's no committed support, SLA or production-readiness claim.
 
@@ -352,7 +352,7 @@ By default only this computer can reach Studio, and there is no sign-in. To use 
 | [Caddy with its own certificate](#caddy-with-its-own-certificate) | other people | Private. Each person's machine must trust your certificate once. |
 | [Tailscale HTTPS](#tailscale-https) | other people in your Tailscale network | **Your machine and network names go into a public log.** Browsers accept the certificate without setup. |
 
-**Don't use plain HTTP from another machine.** That includes `wicked-crew serve --host 0.0.0.0` and `tailscale serve --http`. On such an address browsers block functions that Studio needs, so you can't start a chat or send a message in one. With `--host`, access tokens also cross the network unencrypted.
+**Use HTTPS or an SSH tunnel when you open Studio from another machine.** Over plain HTTP, Studio may load and sign you in, but the browser can block starting a chat or sending a message. This applies to both `wicked-crew serve --host 0.0.0.0` over HTTP and `tailscale serve --http`. A direct HTTP connection also carries access tokens in clear text.
 
 **Give access only to people you trust with this computer.** Someone with `operator` rights can start work that runs code on it.
 
@@ -483,6 +483,8 @@ For a service that requires sign-in, use your authorized client for diagnostics.
 
 ## Troubleshooting
 
+**Choosing several products at once.** The installer installs them one after another. A product can come before one it needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure, install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install the rest.
+
 | You see | Cause | Fix |
 |---|---|---|
 | Chat says "No helper is signed in yet." | A helper may be missing or signed out on this installation. | Open **Governance → Helpers** and sign in where needed. Use **I’ve signed in: check again** on the sign-in card or **Check now** in the helper details. |
@@ -499,7 +501,7 @@ For a service that requires sign-in, use your authorized client for diagnostics.
 | After signing in to Codex, the browser can’t load the final localhost page | The browser and Crew may be on different computers. | If the same sign-in window offers **Browser page didn’t load? Paste its address here**, use that field for the final address and choose **Send**. Keep the address private. |
 | `npm` refuses wicked-crew, or a syntax error at start | Node older than 22.12 | Choose a compatible Node in the shell that starts Crew. See [macOS prerequisites](#1-install-the-prerequisites) or [WSL2 prerequisites](#2-install-the-prerequisites), then check `node --version` and `wicked-crew version` |
 | Delivery fails at the commit step | git has no name or email | `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`, then retry the deliver step |
-| Delivery fails with a 403 when pushing | `gh` is signed in to a different GitHub account | Run `gh auth status` and sign in to an account with access. Then run `export GH_ACCOUNT="your-github-login"` (your login in place of `your-github-login`). For a hand-started daemon, stop it and run `wicked-crew serve` from that shell. For the login service, run `wicked-crew serve --install-service` from that shell to save the new environment. |
+| Delivery fails with a 403 when pushing | `gh` is signed in to a different GitHub account | Run `gh auth status` and sign in to an account with access. Set `export GH_ACCOUNT="your-github-login"` in the shell you use to start Crew. Close remote access before restarting the daemon or reinstalling the service. Keep the original service account, sign-in policy, database, state paths and startup flags. Verify the signed-in account with `/api/v1/whoami` before reopening access. |
 
 ### Fallbacks when the containers won't work
 
