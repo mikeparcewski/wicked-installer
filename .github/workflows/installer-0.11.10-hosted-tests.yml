@@ -83,7 +83,7 @@ jobs:
       max-parallel: 1          # one macOS runner at a time: never floods the pool H8 still waits on; fail-fast off, so a part
                                # that GitHub could not assign still lets the next part try (runs-on has no OR-fallback)
       matrix:
-        part: [t7-names, t7-picker, t8-fault, t8-over-crew]
+        part: [t8-over-crew]   # T8 follow-up: only the open case (t7-names, t7-picker, t8-fault are not re-run)
     runs-on: macos-26
     timeout-minutes: 60
     steps:

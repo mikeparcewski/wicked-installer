@@ -229,8 +229,10 @@ if [ "$PART" = over-crew ]; then
       gv=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$g/package.json" 2>/dev/null) || gv=""
       [ -f "$g/.claude-plugin/plugin.json" ] || gv=""
     fi
-    if [ -n "$gv" ] && [ "$gv" = "$EXPECT_GARDEN" ]; then st "prereq-$tag-garden-beside-crew match"; else st "prereq-$tag-garden-beside-crew ${gv:+mismatch}${gv:-absent}"; okall=no; fi
-    if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; fi
+    if [ -z "$gv" ]; then st "prereq-$tag-garden-beside-crew absent"; okall=no
+    elif [ "$gv" = "$EXPECT_GARDEN" ]; then st "prereq-$tag-garden-beside-crew match"
+    else st "prereq-$tag-garden-beside-crew mismatch"; okall=no; fi   # a fixed word: the version itself is never written
+    if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; okall=no; fi
     [ "$okall" = yes ] || { st "failed-check prereq-$tag"; return 1; }
   }
   # Skills: crew launches nothing (run-evals included: base_skill_ref) without a skills root. The supported 0.28.7 setup is
@@ -241,7 +243,7 @@ if [ "$PART" = over-crew ]; then
     root=$(npm root -g 2>/dev/null) || root=""
     v=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$root/wicked-garden/package.json" 2>/dev/null) || v=""
     [ -f "$root/wicked-garden/.claude-plugin/plugin.json" ] && pj=yes
-    if [ -n "$v" ] && [ "$v" = "$EXPECT_GARDEN" ]; then st "skills-$1-garden-version match"; else st "skills-$1-garden-version ${v:+mismatch}${v:-absent}"; fi
+    if [ -z "$v" ]; then st "skills-$1-garden-version absent"; elif [ "$v" = "$EXPECT_GARDEN" ]; then st "skills-$1-garden-version match"; else st "skills-$1-garden-version mismatch"; fi
     st "skills-$1-garden-plugin-json $pj"
     [ -n "$v" ] && [ "$v" = "$EXPECT_GARDEN" ] && [ "$pj" = yes ] || { st "failed-check skills-$1-garden"; return 1; }
   }
@@ -344,9 +346,10 @@ if [ "$PART" = over-crew ]; then
       polls=$i
       c=$(http_to GET /schedules "$OUT/schedules-poll.json"); pc[$c]=$(( ${pc[$c]:-0} + 1 ))
       if [ "$c" != 200 ]; then st "s11-poll-last-http $c"; st "failed-check s11-poll-http"; break; fi
-      present=$(jget '((j.schedules??j).find?.(x=>x.id==="run-evals"))?"yes":"no"' < "$OUT/schedules-poll.json") || present=unreadable
-      match=$(jget "((j.schedules??j).find?.(x=>x.id===\"run-evals\"))?.lastRunId===\"$run\"?\"yes\":\"no\"" < "$OUT/schedules-poll.json") || match=unreadable
-      outcome=$(jget "(j.schedules??j).find(x=>x.id===\"run-evals\")?.lastRunId===\"$run\" ? ((j.schedules??j).find(x=>x.id===\"run-evals\").lastOutcome??\"\") : \"\"" < "$OUT/schedules-poll.json") || outcome=""
+      # each read stops the step when the answer cannot be read (as the original `|| exit 1` did)
+      present=$(jget '((j.schedules??j).find?.(x=>x.id==="run-evals"))?"yes":"no"' < "$OUT/schedules-poll.json") || { st "s11-polls $polls"; st "failed-check s11-poll-json"; echo "schedules answer unreadable"; exit 1; }
+      match=$(jget "((j.schedules??j).find?.(x=>x.id===\"run-evals\"))?.lastRunId===\"$run\"?\"yes\":\"no\"" < "$OUT/schedules-poll.json") || { st "s11-polls $polls"; st "failed-check s11-poll-json"; echo "schedules answer unreadable"; exit 1; }
+      outcome=$(jget "(j.schedules??j).find(x=>x.id===\"run-evals\")?.lastRunId===\"$run\" ? ((j.schedules??j).find(x=>x.id===\"run-evals\").lastOutcome??\"\") : \"\"" < "$OUT/schedules-poll.json") || { st "s11-polls $polls"; st "failed-check s11-poll-json"; echo "schedules answer unreadable"; exit 1; }
       last=$(outcome_class "$outcome")
       [ "$outcome" = completed ] && break
       case "$outcome" in failed|cancelled) break ;; esac

@@ -10,7 +10,8 @@
 #   live-diag.txt  t9-cluster step 05: fixed words, counts, yes/no, bare snake_case codes (never installer text)
 #   access-diag.txt t9-cluster steps 02b and 07: fixed words and yes/no (k3s loader, socket ACL, restore)
 #   old-diag.txt   t8-fault step 04: 0.11.9's exit code, its four conditions, fixed-phrase counts, npm error codes
-#   stage-diag.txt t8-over-crew steps 11-13: failed sub-check, HTTP codes, response key names, outcome class, poll and exit counts
+#   stage-diag.txt t8-over-crew steps 10-13: prerequisites and skills checks, failed sub-check, HTTP codes, response key names,
+#                  outcome class, poll and exit counts
 #   service-diag.txt t8-over-crew step 10: failed sub-step, npm/service exit codes and classes, launchd gui domain, HTTP counts
 #   names-diag.txt t7-names step 05: the live install's exit code and bounded failure classes
 #   picker-diag.txt t7-picker step 04: last prompt reached, how expect ended, its exit code, fixed-phrase counts
