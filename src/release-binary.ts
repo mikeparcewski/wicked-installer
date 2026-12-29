@@ -319,7 +319,7 @@ export type ReleaseOutcome =
   | { status: "installed"; tag: string; asset: string; sha256: string; binDir: string; paths: string[]; preserved?: string[] }
   | { status: "current"; tag: string; binDir: string; paths: string[] }
   | { status: "no-asset"; tag: string; detail: string }
-  | { status: "failed"; message: string };
+  | { status: "failed"; message: string; fix?: string };
 
 function apiBase(env: NodeJS.ProcessEnv): string {
   // Test seam (a local fixture server); the default is GitHub.
@@ -421,12 +421,28 @@ export async function runWorker(req: WorkerRequest): Promise<ReleaseOutcome> {
     writeFileSync(archive, data);
     const out = join(tmp, "x");
     mkdirSync(out);
-    // bsdtar (macOS, Windows 10+) reads zip as well; GNU tar does not, so zip on Linux uses unzip.
-    const extract = isZip && process.platform !== "win32"
-      ? spawnSync("unzip", ["-q", "-o", archive, "-d", out], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-      : spawnSync("tar", ["-xf", archive, "-C", out], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    // Git Bash can put GNU tar first on PATH. It treats drive letters as remote hosts and cannot read ZIP.
+    let extractor = isZip ? "unzip" : "tar";
+    if (process.platform === "win32") {
+      const root = process.env.SystemRoot;
+      if (!root || !/^[a-z]:[\\/]/i.test(root)) {
+        return {
+          status: "failed", message: "cannot locate Windows tar.exe — nothing was installed",
+          fix: "Check that SystemRoot points to the Windows directory and System32 contains tar.exe.",
+        };
+      }
+      extractor = join(root, "System32", "tar.exe");
+    }
+    const args = extractor === "unzip" ? ["-q", "-o", archive, "-d", out] : ["-xf", archive, "-C", out];
+    const extract = spawnSync(extractor, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     if (extract.status !== 0) {
-      return { status: "failed", message: `could not extract ${asset.name}: ${`${extract.stderr ?? ""}${extract.error?.message ?? ""}`.trim() || `exit ${extract.status}`} — nothing was installed` };
+      const why = (extract.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+        ? `${extractor} was not found`
+        : extract.error?.message || extract.stderr?.trim() || `exit ${extract.status}`;
+      return {
+        status: "failed", message: `could not extract ${asset.name}: ${why} — nothing was installed`,
+        fix: `Check that ${extractor} is available and can open this archive, then retry the install.`,
+      };
     }
 
     const found: Array<[string, string]> = [];
@@ -618,6 +634,7 @@ export function acquireFromRelease(
     }
     case "failed":
     default:
+      if (outcome.status === "failed" && outcome.fix) throw new Error(`${productId}: ${outcome.message}. Fix: ${outcome.fix}`);
       throw new Error(
         `${productId}: ${outcome.status === "failed" ? outcome.message : "unexpected release outcome"}. ` +
         `Fix: check the network and re-run \`npx wicked-installer install ${productId}\`; ` +
