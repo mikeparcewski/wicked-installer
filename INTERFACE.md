@@ -5,7 +5,7 @@
 For setup, see [Installer commands and host setup](docs/cli.md).
 For the central installer, see [how it chooses dependencies and checks readiness](docs/architecture.md#read-a-plan).
 The host script contract below applies to per-CLI integrations. A direct
-[product install](src/index.ts#L949) can use the central acquisition path.
+[product install](src/index.ts#L991) can use the central acquisition path.
 For examples of tested behavior, see [Coverage and limits](docs/whats-tested.md).
 
 **Status:** v1 is the shipped, de-facto convention. **`src/install-codex.ts` is the SINGLE normative reference implementation** — the one file you read to see the v1 install flow, flag surface, staging, skills handling, marker, and report envelope in working code. v1.1 is a set of additive, opt-in extensions specified normatively **by this document plus the JSON schemas in `schemas/`** (not by any script): MCP wiring, verbs (`status`/`uninstall`), install-marker v2, hooks wiring, convergence, and central-picker integration. Use this document and the schemas for the v1.1 contract. Check the implementation for individual verbs. For example, the Codex script handles [uninstall](src/install-codex.ts#L2467) and directs [status](src/install-codex.ts#L2471) to the central installer.
@@ -689,9 +689,16 @@ wicked-installer cleanup-legacy [--claude-home <dir>]... [--dry-run] [--json]
 
 ---
 
-## 14. Central picker (`src/index.ts` becomes the dispatcher)
+## 14. Central picker (`src/index.ts`)
 
-Flow: existing product/bundle picker → dependency resolution (resolver.ts unchanged) → CLI detection (§11.2 signals + glob of `dist/install-*.js` next to `dist/index.js`) → multi-select CLIs → spawn each selected script **sequentially** as `process.execPath dist/install-<cli>.js <ids...> --json` (never rely on shebangs — Windows), appending `--skip-binaries` for the 2nd..nth, passing through `--dry-run`/`--force` → parse each stdout (tail JSON object; tolerate v1 shape, absent verbs, absent mcp support) → render one aggregate product × CLI summary table → exit 1 if any script exited nonzero or any report failed; treat exit 2 as "CLI not present", not an error. A script whose stdout fails to parse is reported failed with its raw tail attached.
+The first selected script acquires shared binaries. Its result must confirm
+Crew and each dependency before the installer runs Crew setup or offers
+startup instructions. A later script can install host assets, but its report
+cannot establish that a machine upgrade succeeded. Required capabilities
+that remain unchecked are shown alongside pending ones. Optional capabilities
+do not prevent completion.
+
+Flow: existing product/bundle picker → dependency resolution (`src/resolver.ts`) → CLI detection (§11.2 signals + glob of `dist/install-*.js` next to `dist/index.js`) → multi-select CLIs → spawn each selected script **sequentially** as `process.execPath dist/install-<cli>.js <ids...> --json` (never rely on shebangs — Windows), appending `--skip-binaries` for the 2nd..nth, passing through `--dry-run`/`--force` → parse each stdout (tail JSON object; tolerate v1 shape, absent verbs, absent mcp support) → render one aggregate product × CLI summary table → exit 1 if any script exited nonzero or any report failed; treat exit 2 as "CLI not present", not an error. A script whose stdout fails to parse is reported failed with its raw tail attached.
 
 **The `mcp` verb (§12.5)** is dispatched the same way, without the picker: `src/mcp-verb.ts` parses `mcp upsert|remove <key>`, selects CLIs (`--cli`, default every bundled script whose CLI is detected), spawns `process.execPath dist/install-<cli>.js mcp ... --json` per CLI and concatenates the `clis` entries of their envelopes; a script that prints no envelope is reported `failed` with its stderr tail.
 

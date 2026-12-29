@@ -5,12 +5,18 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Crew installs check for a stable Node.js 22.12 or later before installing dependencies. Readiness lists Git, commit identity and GitHub access separately so you can tell which tasks need attention.
+
 ### Changed
 
-- **Remote access in the install guide.** The guide covers wicked-installer 0.11.10 and wicked-crew 0.29.0. It explains how to turn on sign-in and open Studio over an SSH tunnel, Caddy with your own certificate, or Tailscale HTTPS. It covers the public certificate record for Tailscale names and why chat can fail over remote HTTP. The guide still identifies the last versions checked end to end.
+- **Remote access in the install guide.** The guide covers wicked-installer 0.12.0 and wicked-crew 0.29.0. It explains how to turn on sign-in and open Studio over an SSH tunnel, Caddy with your own certificate, or Tailscale HTTPS. It covers the public certificate record for Tailscale names and why chat can fail over remote HTTP. The guide still identifies the last versions checked end to end.
 
 ### Fixed
 
+- A failed Crew upgrade in the picker leaves the cluster untouched even if a second coding tool successfully copies its assets. Required checks that could not run remain visible in the final message.
+- Windows installs use the native ZIP extractor for Estate. Bare npm commands use executable extensions when the shell script and Windows launcher share a name.
 - `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, when it is in a config folder that `uninstall` checks: `--claude-home`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. It said "not installed" before. The copy is not deleted, because the installer cannot tell who put it there (#131).
 - On Windows, the advice after a failed skills step lists the arguments of the retry, and prints no line to paste, when one of them holds `%` or `!`. cmd.exe could have changed the path in such a line: `%NAME%` when that variable is set, `!NAME!` when delayed expansion is on (#96).
 

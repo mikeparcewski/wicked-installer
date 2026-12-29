@@ -1,6 +1,6 @@
 # Install Wicked Crew on macOS or Windows (WSL2)
 
-This guide is for wicked-installer 0.11.10 and wicked-crew 0.29.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
+This guide is for wicked-installer 0.12.0 and wicked-crew 0.29.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
 
 Wicked Crew is provided as-is. There's no committed support, SLA or production-readiness claim.
 
@@ -111,7 +111,7 @@ gh auth login
 
 - `python3 --version` must show Python 3.10 through 3.15 (Homebrew's 3.12). Homebrew puts only `python3.12` in its main `bin` directory (its `python3` is in `python@3.12/libexec/bin`), and macOS's own `python3` is older, so the `PY312` lines put Homebrew's `python3` first on your PATH, now and in new Terminal windows. Running the lines again doesn't add the line twice.
 - `~/.zprofile` is read by zsh, macOS's default shell, when it starts as a login shell, which is how Terminal opens new windows. A terminal app that starts a non-login zsh reads only `~/.zshrc`. If `python3 --version` prints the old version there, add the same `export PATH=…` line to `~/.zshrc`.
-- Put your own name and email in the two `git config` lines. Delivered jobs commit with them. Skip them if `git config user.email` already prints the right address.
+- Put your own name and email in the two `git config` lines. Delivered jobs commit with them. Skip them only if Git already has the correct name and email for both the author and the committer in the account and environment where Crew runs.
 - `gh auth login` signs GitHub CLI in to your account. Follow its prompts and choose to log in with a web browser.
 
 ### 2. Install Rancher Desktop and turn on Kubernetes
@@ -483,7 +483,7 @@ For a service that requires sign-in, use your authorized client for diagnostics.
 
 ## Troubleshooting
 
-**Choosing several products at once.** The installer installs them one after another. A product can come before one it needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure, install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install the rest.
+**Installing several components at once.** The direct install command and the picker without a coding tool install prerequisites first. If a prerequisite fails, the installer holds dependent work and continues with unrelated installs. Fix the first failure and rerun the command. If you selected coding tools, check each tool’s report. Crew checks its own Garden copy before setting up the cluster, even if Claude Code registration needs a manual step.
 
 | You see | Cause | Fix |
 |---|---|---|

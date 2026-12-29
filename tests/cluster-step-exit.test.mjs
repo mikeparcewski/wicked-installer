@@ -45,6 +45,15 @@ function steps(cluster, { env = NAMED, dryRun = false, gardenFailed = false, ids
   return { r, out, seen };
 }
 
+test("crewSteps leaves even a named cluster untouched when Garden fails", () => {
+  for (const dryRun of [true, false]) {
+    const { r, out, seen } = steps(INSTALLED, { gardenFailed: true, dryRun });
+    assert.deepEqual(seen, []);
+    assert.deepEqual(r, { gardenFailed: true, clusterFailed: false, clusterRequested: false });
+    assert.match(out, /cluster setup skipped/);
+  }
+});
+
 test("crewSteps keeps the cluster result: a refusal is clusterFailed, printed with what was and was not installed", () => {
   const { r, out, seen } = steps(REFUSED);
   assert.deepEqual(r, { gardenFailed: false, clusterFailed: true, clusterRequested: true });
@@ -90,7 +99,7 @@ test("finishRun: no false Done! for contradictory inputs, in every path", () => 
     // clusterFailed (advisory) with crew "ready" and nothing pending: not done, no Studio start line.
     const a = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: advisory, pending: 0, crewState: "ready" }));
     assert.equal(a.r, 0, mode);
-    assert.doesNotMatch(a.out, /Done!|Start Wicked Studio|ready all the same/, mode);
+    assert.doesNotMatch(a.out, /Done!|Start Wicked Studio|ready all the same|prerequisite checks passed/, mode);
     assert.ok(a.out.includes(CLUSTER_NOT_DONE_LINE.trim()), mode);
     // clusterFailed with crew "absent" and nothing pending: still not done.
     const b = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: advisory, pending: 0, crewState: "absent" }));
@@ -99,15 +108,15 @@ test("finishRun: no false Done! for contradictory inputs, in every path", () => 
     const c = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: ok, pending: 2, crewState: "ready" }));
     assert.equal(c.r, 0, mode);
     assert.doesNotMatch(c.out, /Done!/, mode);
-    assert.match(c.out, /2 capability\(ies\) are pending/, mode);
+    assert.match(c.out, /2 required capabilities are pending or unchecked/, mode);
     // No cluster failure, crew "pending" but a pending count of 0: no Done!.
     const d = captureLog(() => finishRun(mode, { flags: { dryRun: false }, failures: 0, crew: ok, pending: 0, crewState: "pending" }));
     assert.doesNotMatch(d.out, /Done!/, mode);
   }
-  // scripts: a failed host with crew "ready" but the cluster step failed (advisory): no "ready all the same".
+  // A failed host plus an advisory cluster failure must never offer to start Studio.
   const e = captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: advisory, pending: 0, crewState: "ready" }));
   assert.equal(e.r, 1);
-  assert.doesNotMatch(e.out, /ready all the same|Done!/);
+  assert.doesNotMatch(e.out, /ready all the same|prerequisite checks passed|Start Wicked Studio|Done!/);
 });
 
 for (const mode of ["scripts", "legacy", "direct"]) {
@@ -158,9 +167,14 @@ for (const mode of ["scripts", "legacy", "direct"]) {
 
 test("finishRun(scripts): a failed host with crew ready still says Studio can start; a failed requested cluster does not", () => {
   const ok = steps(INSTALLED).r;
-  assert.match(captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: ok, pending: 0, crewState: "ready" })).out, /ready all the same/);
+  const hostFailure = captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: ok, pending: 0, crewState: "ready" }));
+  assert.equal(hostFailure.r, 1);
+  assert.match(hostFailure.out, /Crew's prerequisite checks passed\. Start Wicked Studio:/);
+  assert.doesNotMatch(hostFailure.out, /ready all the same|Done!/);
   const refused = steps(REFUSED).r;
-  assert.doesNotMatch(captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: refused, pending: 0, crewState: "ready" })).out, /ready all the same/);
+  const bothFailed = captureLog(() => finishRun("scripts", { flags: { dryRun: false }, failures: 1, crew: refused, pending: 0, crewState: "ready" }));
+  assert.equal(bothFailed.r, 1);
+  assert.doesNotMatch(bothFailed.out, /ready all the same|prerequisite checks passed|Start Wicked Studio|Done!/);
 });
 
 test("finishRun(direct): a dry run with a problem exits 1 and counts the crew step (unchanged rule)", () => {

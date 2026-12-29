@@ -209,11 +209,32 @@
           "label": "daemon for governed jobs + bundled Studio (wicked-crew serve)",
           "needs": [
             { "kind": "backend", "bin": "wicked-crew", "npx": "wicked-crew" },
+            { "kind": "node", "min": "22.12.0" },
             { "kind": "uv" },
             { "kind": "backend", "bin": "wicked-estate", "product": "wicked-estate" },
             { "kind": "crew-garden" },
             { "kind": "kubernetes" }
           ]
+        },
+        {
+          "id": "repositories",
+          "label": "repositories",
+          "neededFor": "needed to add and work on a repository",
+          "needs": [{ "kind": "git", "mergeTree": "2.38.0", "apps": "2.45.1" }]
+        },
+        {
+          "id": "commits",
+          "label": "commits",
+          "optional": true,
+          "neededFor": "needed when a job commits",
+          "needs": [{ "kind": "git-identity" }]
+        },
+        {
+          "id": "pull-requests",
+          "label": "GitHub pull requests",
+          "optional": true,
+          "neededFor": "only needed for pull requests",
+          "needs": [{ "kind": "gh" }]
         }
       ]
     },

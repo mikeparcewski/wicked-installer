@@ -9,6 +9,8 @@ import { spawnSync } from "node:child_process";
 
 const { findUv, uvInstallCommand, ensureUv } = await import("../dist/uv.js");
 const { pathFix, exeName } = await import("../dist/release-binary.js");
+const { crewRuntimeIssue } = await import("../dist/readiness.js");
+const { getProduct } = await import("../dist/registry.js");
 const CURL = "curl -LsSf https://astral.sh/uv/install.sh | sh";
 const WGET = "wget -qO- https://astral.sh/uv/install.sh | sh";
 const POWERSHELL = 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"';
@@ -204,7 +206,7 @@ test("install of a product requiring crew stops offline before installing any de
   delete env.CLAUDE_CONFIG_DIR;
   const result = spawnSync(process.execPath, ["dist/index.js", "install", "wicked-core", "--offline"], { env, encoding: "utf8" });
   assert.equal(result.status, 1, result.stderr);
-  assert.ok(result.stderr.includes(instruction));
+  assert.ok(result.stderr.includes(crewRuntimeIssue(getProduct("wicked-crew"), false) ?? instruction), result.stderr);
   assert.doesNotMatch(result.stdout, /Adding required dependencies|Installing|→/);
 });
 
@@ -221,7 +223,7 @@ test("dispatch returns 1 before launching any per-CLI script when uv is absent o
   `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
   assert.equal(result.status, 1, result.stderr);
-  assert.ok(result.stderr.includes(instruction));
+  assert.ok(result.stderr.includes(crewRuntimeIssue(getProduct("wicked-crew"), false) ?? instruction), result.stderr);
   assert.doesNotMatch(result.stderr, /must-not-run|MODULE_NOT_FOUND/);
   assert.doesNotMatch(result.stdout, /Installing into/);
 });
@@ -252,6 +254,7 @@ for (const present of [false, true]) {
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, present ? /Found uv at/ : /Would install uv with/);
       assert.equal(result.stdout.match(/dry-run: npm install -g wicked-crew\b/g)?.length, 1);
+      assert.match(result.stdout, /→ Wicked Crew \[dry-run\][\s\S]*→ Wicked Studio \[dry-run\]/);
       assert.match(result.stdout, /wicked-crew — daemon/);
     }
   });

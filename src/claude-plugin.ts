@@ -178,8 +178,10 @@ export function probeOnPath(
 ): PathProbe {
   const pathValue = env.PATH ?? env.Path ?? "";
   const dirs = pathValue.split(platform === "win32" ? ";" : ":").filter(Boolean);
-  const exts = platform === "win32"
-    ? ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)]
+  // npm writes a POSIX script beside its Windows .cmd shim. For a bare command
+  // only PATHEXT candidates are launchers. Keep explicit names such as uv.exe exact.
+  const exts = platform === "win32" && !/[.\\/:]/.test(cmd)
+    ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
     : [""];
   let uncheckable: string | undefined;
   for (const dir of dirs) {

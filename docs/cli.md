@@ -30,7 +30,7 @@ the plan. The interactive menu holds the [bundles](../README.md#bundles).
   matching can still need the network. For a disconnected machine, arrange
   packages and runtimes in advance.
 - To repeat a particular installer version, put its version after the package
-  name, as in `npx wicked-installer@0.11.10 list`. That selects the installer.
+  name, as in `npx wicked-installer@0.12.0 list`. That selects the installer.
   Products acquired from npm or release archives can change separately.
 
 For a walkthrough of the resolver, manual entries and readiness checks,
@@ -48,7 +48,7 @@ Selecting an absent tool can create settings before its CLI is available.
 |---|---|---|
 | Picker with one or more hosts | Configure the chosen hosts using the integrations below. | Add skills for the selected hosts. |
 | Picker with no hosts | Use the direct installation path, which still tries Claude Code. | Install the command and skip adding skills to coding tools. |
-| `install` followed by product IDs | Try Claude Code directly. This command doesn’t select a Codex plugin installation. | After successful acquisition, try skills on every detected supported host. A failed host step prints a warning and a retry command. |
+| `install` followed by product IDs | Try Claude Code directly. This command doesn’t select a Codex plugin installation. | After successful acquisition, try skills on every detected supported host. A failed host step prints a warning and retry instructions. |
 
 ### What each integration does
 
@@ -136,7 +136,14 @@ npx wicked-installer status --offline
 | Unchecked | The installer found a requirement without verifying it. Repeat the real readiness check. |
 | n/a | The capability doesn’t apply to that host or hook setup. |
 
-An install can finish successfully with pending capabilities. Conversely,
+An install can finish successfully with pending or unchecked capabilities.
+When you pick several coding tools, the first installer handles the shared
+binaries. If it cannot confirm Crew and its dependencies, setup stops before
+changing the cluster. A later tool can still receive its own skills. Fix the
+first failure and rerun the selection. Let active jobs finish before restarting
+an existing Crew service, then verify the version it is running.
+
+Separately,
 `status` exits 1 when Garden is absent on all hosts or broken on a checked
 host. For a standalone tool, test the command or library your build will
 actually call. Treat an unreadable configuration differently from a missing

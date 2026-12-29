@@ -21,8 +21,8 @@ download the installer. These examples name its version explicitly.
 They do not pin every product the installer will acquire.
 
 ```sh
-npx wicked-installer@0.11.10 install wicked-estate --dry-run
-npx wicked-installer@0.11.10 install wicked-crew wicked-interactive --dry-run
+npx wicked-installer@0.12.0 install wicked-estate --dry-run
+npx wicked-installer@0.12.0 install wicked-crew wicked-interactive --dry-run
 ```
 
 For Estate, look for the CLI and its MCP server. For the second command,
@@ -35,15 +35,16 @@ for a bundle. The direct command accepts product IDs.
    Vault. [Interactive](../registry.json#L163) can be installed separately.
    Recommended products do not automatically become requirements.
 2. The [resolver](../src/resolver.ts#L13) visits required IDs and returns
-   requested and added products separately. The [direct command](../src/index.ts#L949)
-   rejects unknown or retired choices, checks the Garden pairing and
-   prepares uv for Crew before installing.
+   requested and added products separately. The [direct command](../src/index.ts#L991)
+   rejects unknown or retired choices and checks the Garden pairing. It
+   checks for stable Node.js 22.12 or later and prepares uv for Crew before
+   installing. A preview can still show the plan on an older Node.js version.
 3. [Acquisition](../src/installer.ts#L75) depends on the product. Global
    npm commands affect the selected machine. [Studio](../registry.json#L178)
-   and [Core](../registry.json#L221) are manual entries that bring in Crew.
+   and [Core](../registry.json#L242) are manual entries that bring in Crew.
    Crew packages the Studio interface and uses the native Core binding.
    Selecting these entries does not start extra servers.
-4. The [readiness check](../src/readiness.ts#L351) reports each capability.
+4. The [readiness check](../src/readiness.ts#L473) reports each capability.
    A missing need can leave one pending after installation. A probe that
    could not verify a need can leave it unchecked. Use the
    [result guide](cli.md#read-the-result) to choose the next step.

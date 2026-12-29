@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -35,7 +35,11 @@ const REGISTRY = {
 };
 
 function testEnv(w, extra = {}) {
-  const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, PATH: `${w.bin}:/usr/bin:/bin` };
+  const env = { ...process.env, HOME: w.home, USERPROFILE: w.home };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
+    env.PATH = [w.bin, join(process.env.SystemRoot, "System32")].join(delimiter);
+  } else env.PATH = `${w.bin}:/usr/bin:/bin`;
   for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[k];
   return { ...env, ...extra };
 }
@@ -52,14 +56,22 @@ function world({ triple = TRIPLE, badSum = false, withCargo = false } = {}) {
   // The archive: <prefix>-9.9.9-<triple>/{fake-estate,fake-estate-mcp}
   const stage = join(root, "stage", `fake-estate-9.9.9-${triple}`);
   mkdirSync(stage, { recursive: true });
+  const windows = process.platform === "win32";
   for (const b of ["fake-estate", "fake-estate-mcp"]) {
+    if (windows) {
+      writeFileSync(join(stage, `${b}.exe`), `fixture: ${b}`);
+      continue;
+    }
     writeFileSync(join(stage, b), `#!/bin/sh\necho "${b} 9.9.9"\n`);
     chmodSync(join(stage, b), 0o755);
   }
-  const asset = `fake-estate-9.9.9-${triple}.tar.gz`;
+  const asset = `fake-estate-9.9.9-${triple}.${windows ? "zip" : "tar.gz"}`;
   const archive = join(root, asset);
-  assert.equal(spawnSync("tar", ["-czf", archive, "-C", join(root, "stage"), `fake-estate-9.9.9-${triple}`], { env: testEnv({ home, bin }) }).status, 0);
+  const tar = windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  const pack = spawnSync(tar, [windows ? "-acf" : "-czf", archive, "-C", join(root, "stage"), `fake-estate-9.9.9-${triple}`], { env: testEnv({ home, bin }) });
+  assert.equal(pack.status, 0, pack.error?.message || pack.stderr?.toString());
   const bytes = readFileSync(archive);
+  if (windows) assert.equal(bytes.readUInt32LE(), 0x04034b50, "real ZIP local header");
   const sum = badSum ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex");
   if (withCargo) {
     writeFileSync(join(bin, "cargo"), `#!/bin/sh\necho "$@" >> "${join(root, "cargo.log")}"\nexit 0\n`);
@@ -138,15 +150,67 @@ test("release: installs both binaries from the sha256-verified archive into ~/.l
   }
 });
 
-test("release: a checksum mismatch installs NOTHING and never falls back to cargo", { skip: skip || !TRIPLE }, async () => {
-  const w = world({ badSum: true, withCargo: true });
+test("release: Windows ZIP uses System32 tar even with Git Bash first on PATH", { skip: process.platform !== "win32" || !TRIPLE }, async () => {
+  const w = world();
+  const srv = await serve(w);
+  try {
+    const gitBin = process.env.ProgramFiles && join(process.env.ProgramFiles, "Git", "usr", "bin");
+    // Keep PATH lookup broken even on machines without Git for Windows.
+    writeFileSync(join(w.bin, "tar.exe"), "not an executable");
+    const PATH = [gitBin, testEnv(w).PATH].filter(Boolean).join(delimiter);
+    if (process.env.GITHUB_ACTIONS === "true") {
+      const prior = spawnSync("tar", ["--version"], { env: testEnv(w, { PATH }), encoding: "utf8" });
+      assert.equal(prior.status, 0, prior.error?.message || prior.stderr);
+      assert.match(prior.stdout, /GNU tar/, "the Windows runner must exercise Git Bash tar shadowing System32");
+    }
+    const r = await runAsync(piArgs(w), w, srv.base, { PATH });
+    assert.equal(r.status, 0, r.out);
+    for (const b of ["fake-estate", "fake-estate-mcp"]) {
+      assert.equal(readFileSync(join(w.home, ".local", "bin", `${b}.exe`), "utf8"), `fixture: ${b}`);
+    }
+    const again = await runAsync(piArgs(w), w, srv.base, { PATH });
+    assert.equal(again.status, 0, again.out);
+    assert.match(again.out, /already installed/);
+  } finally {
+    await srv.close();
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+test("release: a verified but unreadable archive reports extraction, never a network or cargo fallback", { skip: !TRIPLE }, async () => {
+  const w = world({ withCargo: process.platform !== "win32" });
+  w.bytes = Buffer.from("invalid archive");
+  w.sums = `${createHash("sha256").update(w.bytes).digest("hex")}  ${w.asset}\n`;
+  const srv = await serve(w);
+  try {
+    const r = await runAsync(piArgs(w), w, srv.base);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /could not extract fake-estate/);
+    assert.match(r.out, /Fix: Check that .*tar.*can open this archive/);
+    assert.doesNotMatch(r.out, /check the network|building from source/i);
+    if (process.platform !== "win32") {
+      const missing = await runAsync(piArgs(w), w, srv.base, { PATH: w.bin });
+      assert.equal(missing.status, 1, missing.out);
+      assert.match(missing.out, /tar was not found/);
+      assert.doesNotMatch(missing.out, /check the network/i);
+    }
+    assert.ok(!existsSync(join(w.home, ".local", "bin")));
+    assert.ok(!existsSync(w.cargoLog));
+  } finally {
+    await srv.close();
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+test("release: a checksum mismatch installs NOTHING and never falls back to cargo", { skip: !TRIPLE }, async () => {
+  const w = world({ badSum: true, withCargo: process.platform !== "win32" });
   const srv = await serve(w);
   try {
     const r = await runAsync(piArgs(w), w, srv.base);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /sha256 mismatch for fake-estate-9\.9\.9-.*refusing to install it; nothing was installed/);
-    assert.ok(!existsSync(join(w.home, ".local", "bin", "fake-estate")));
-    assert.ok(!existsSync(join(w.home, ".local", "bin", "fake-estate-mcp")));
+    assert.doesNotMatch(r.out, /could not extract|building from source/i);
+    assert.ok(!existsSync(join(w.home, ".local", "bin")));
     assert.ok(!existsSync(w.cargoLog), "no cargo fallback after a verification failure");
   } finally {
     await srv.close();

@@ -12,11 +12,12 @@ import { installProduct } from "./installer.js";
 import type { InstallOptions } from "./installer.js";
 import { promptSelectionMode, promptBundle, promptCustom, promptConfirm, promptClis } from "./ui.js";
 import type { CliOption, UserSelection } from "./ui.js";
+import { runInstallPlan } from "./resolver.js";
 import { listProducts, getProduct } from "./registry.js";
 import type { CapabilityNeed, InstallResult, Product } from "./types.js";
 import { LEGACY_CLEANUP_ISSUE, cacheRoot, claudePluginSpec, describeOrigin, describeVerdict, detectLegacyCopies, expandHome, readRegistration, registrationVerdict, resolveClaudeConfigDirs, resolveMarketplaceSource } from "./claude-plugin.js";
 import type { RegistrationState } from "./claude-plugin.js";
-import { preflight, probePython, versionAtLeast } from "./readiness.js";
+import { crewRuntimeIssue, preflight, probePython, versionAtLeast } from "./readiness.js";
 import { NON_CLAUDE_HOSTS, hostProductStatus } from "./host-status.js";
 import type { HostProductStatus } from "./host-status.js";
 import type { CapabilityReadiness, PreflightOptions } from "./readiness.js";
@@ -48,7 +49,7 @@ interface DispatchFlags {
   force: boolean;
   sourceRoot?: string;    // --source-root <dir>: local checkout root (the shared per-CLI flag, INTERFACE.md §3.2)
   claudeHomes: string[];  // --claude-home <dir> (repeatable): explicit Claude config dir(s)
-  offline?: boolean;      // --offline: the readiness check makes no network lookup (npx fallback not checked)
+  offline?: boolean;      // --offline skips npm fallback and GitHub sign-in requests in readiness.
   interactive?: boolean;  // the picker asks before running Astral's installer; `install <ids>` already authorizes it
 }
 
@@ -64,9 +65,16 @@ export function pairingRefused(productIds: string[], flags: Pick<DispatchFlags, 
 }
 
 /** Gate the whole resolved set before its first product: installing deps first could leave a partial crew setup. */
-async function prepareUv(productIds: string[], flags: DispatchFlags): Promise<boolean> {
+async function prepareProducts(productIds: string[], flags: DispatchFlags): Promise<boolean> {
+  const crew = productIds.includes("wicked-crew");
+  const issue = crewRuntimeIssue(crew ? getProduct("wicked-crew") : undefined, flags.dryRun);
+  if (issue) {
+    console.error(chalk.red(issue));
+    return false;
+  }
+  if (pairingRefused(productIds, flags)) return false;
   const result = await ensureUv({
-    needed: productIds.includes("wicked-crew"),
+    needed: crew,
     dryRun: flags.dryRun,
     offline: flags.offline === true,
     log: (line) => console.log(chalk.cyan(`\n${line}`)),
@@ -95,12 +103,12 @@ export async function prepareClaudePython(products: Product[], hosts: string[], 
   const env = opts.env ?? process.env;
   const uv = findUv({ env, platform: opts.platform });
   if (!uv) return;
-  const python = probePython(min, opts);
+  const python = probePython(min, { ...opts, gardenHooks: products.some((p) => p.id === "wicked-garden") });
   if (python.met) return;
   const command = `${uv.path} python install ${UV_PYTHON} --default --preview`;
   const ask = opts.confirm ?? confirm;
   const log = opts.log ?? ((line: string) => console.log(chalk.dim(line)));
-  if (!await ask({ message: `Claude Code runs wicked-garden's hooks with python3, and ${python.detail}. Install Python ${UV_PYTHON} with uv now (\`${command}\`)?`, default: true })) {
+  if (!await ask({ message: `Claude Code tries python3, python and py -3 for Garden hooks. ${python.detail}. Install Python ${UV_PYTHON} with uv now (\`${command}\`)?`, default: true })) {
     log("Skipped Python installation; readiness will keep its remedy.");
     return;
   }
@@ -339,6 +347,36 @@ function reportLegacyCopies(pluginIds: string[], flags: DispatchFlags): Record<s
   return found;
 }
 
+/** Only the first script acquires machine binaries. Later hosts can report a
+ * successful asset copy even when the upgrade failed and PATH still has an old Crew. */
+export function confirmedSetupIds(productIds: string[], first: CliRunResult | undefined): string[] {
+  if (!first?.present || !first.parsed || first.status === null) return [];
+  if (first.status !== 0 && !first.entries.some((entry) => entry.success === false)) return [];
+  const confirmed = new Set<string>();
+  for (const id of productIds) {
+    const entries = first.entries.filter((entry) => entry.productId === id);
+    if (entries.length !== 1 || entries[0].success !== true) continue;
+    // A Claude config directory can outlive its CLI. A manual registration
+    // leaves host hooks off, but Crew can still verify or acquire its own
+    // Garden copy in gardenStep. Failed or ambiguous reports never qualify.
+    const manualGarden = id === "wicked-garden" && first.cli === "claude" &&
+      productIds.includes("wicked-crew") && entries[0].skipped === true && entries[0].delivery === "manual";
+    if (entries[0].skipped === false || manualGarden) {
+      confirmed.add(id);
+    }
+  }
+  // The picker includes the full dependency set, in display order. A failed or
+  // missing prerequisite must hold dependents even if reported after them.
+  let previousSize;
+  do {
+    previousSize = confirmed.size;
+    for (const id of confirmed) {
+      if (!getProduct(id)?.requires.every((dep) => confirmed.has(dep))) confirmed.delete(id);
+    }
+  } while (confirmed.size !== previousSize);
+  return [...confirmed];
+}
+
 export async function dispatchToClis(
   clis: CliOption[],
   productIds: string[],
@@ -359,8 +397,7 @@ export async function dispatchToClis(
     }
   }
 
-  if (pairingRefused(productIds, flags)) return 1;
-  if (!await prepareUv(productIds, flags)) return 1;
+  if (!await prepareProducts(productIds, flags)) return 1;
   await prepareClaudePython(productIds.map((id) => getProduct(id)).filter((p): p is Product => p !== undefined), clis.map((c) => c.cli), flags);
 
   for (const [index, cli] of clis.entries()) {
@@ -369,7 +406,7 @@ export async function dispatchToClis(
     // script installs it): Codex gets --plugin-packages for exactly that, nothing else.
     const skipBinaries = index > 0;
     const pluginPackages = cli.cli === "codex" && skipBinaries && productIds.some((id) => getProduct(id)?.install.codexPlugin === true);
-    const suffix = skipBinaries ? chalk.dim(" (binaries already acquired)") : "";
+    const suffix = skipBinaries ? chalk.dim(" (separate host setup)") : "";
     console.log(`\n${chalk.cyan("→")} Installing into ${chalk.bold(cli.displayName)}${suffix}${flags.dryRun ? chalk.dim(" [dry-run]") : ""}...`);
     // The Claude script never receives plugin products — they are registered below. Other
     // CLIs have no plugin registry, so they still receive them (as skills).
@@ -391,13 +428,18 @@ export async function dispatchToClis(
   // leaves no "ready … (Claude Code)" row (first-run C5).
   const hostsFor = (productId: string): string[] =>
     results.filter((r) => r.present && r.entries.some((e) => e.productId === productId && e.success && !e.skipped)).map((r) => r.cli);
-  const crewRun = crewSteps(productIds, flags);
-  const rows = readinessFor(productIds, results.filter((r) => r.present).map((r) => r.cli), flags, hookAdapter, hostsFor);
+  const confirmed = confirmedSetupIds(productIds, results[0]);
+  const crewHeld = productIds.includes("wicked-crew") && !confirmed.includes("wicked-crew");
+  if (crewHeld) {
+    console.log(chalk.red("Crew setup skipped. The first installer did not confirm Crew and its dependencies. Check the summary and retry the installation."));
+  }
+  const crewRun = crewSteps(confirmed, flags);
+  const rows = readinessFor(confirmed, results.filter((r) => r.present).map((r) => r.cli), flags, hookAdapter, hostsFor);
   const pending = renderReadiness(
     rows,
     flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):",
   );
-  return finishRun("scripts", { flags, failures: hadFailure ? 1 : 0, crew: crewRun, pending, crewState: crewStateOf(productIds, rows) });
+  return finishRun("scripts", { flags, failures: hadFailure || crewHeld ? 1 : 0, crew: crewRun, pending, crewState: crewStateOf(confirmed, rows) });
 }
 
 /** The detected hosts whose install script ships beside this one (the interactive path's offer rule). */
@@ -519,6 +561,10 @@ export function crewSteps(
 ): CrewSteps {
   const env = deps.env ?? process.env;
   const gardenFailed = (deps.garden ?? gardenStep)(productIds, flags);
+  if (gardenFailed) {
+    console.log(chalk.yellow("Crew cluster setup skipped. Resolve the Garden prerequisite and retry."));
+    return { gardenFailed, clusterFailed: false, clusterRequested: false };
+  }
   // Crew's governed seats run in pods on a local cluster: install crew's part of it when the cluster can
   // hold seats (the engine's install proves the pod process limit and NetworkPolicy enforcement).
   // Judged and run in crew's own environment (its PATH), as readiness judges crew's needs.
@@ -567,7 +613,7 @@ export function finishRun(
       : `\n${o.failures + (mode === "direct" && crewFailed ? 1 : 0)} installation(s) failed. Check output above for details.`;
     console.log(chalk.red(head));
     // A failed host (say, Claude Code's plugin registration) need not stop Studio: say so when crew is ready.
-    if (mode === "scripts" && !o.flags.dryRun && o.crewState === "ready" && !crewFailed && !o.crew.clusterFailed) console.log(`${chalk.green("Wicked Crew is ready all the same. Start Wicked Studio:")}\n${startStudioLines()}`);
+    if (mode === "scripts" && !o.flags.dryRun && o.crewState === "ready" && !crewFailed && !o.crew.clusterFailed) console.log(`${chalk.green("Crew's prerequisite checks passed. Start Wicked Studio:")}\n${startStudioLines()}`);
     return 1;
   }
   // A failed cluster step the operator did not name stays exit 0, but the run is not done, whatever readiness says.
@@ -593,7 +639,7 @@ function deliveryOf(result: InstallResult): string | undefined {
 /**
  * The readiness check (src/readiness.ts) for what was just delivered, rendered as one line per
  * capability: `ready`, or `pending` with each unmet need's reason and remedy. Returns how many
- * REQUIRED capabilities are pending. Pending never fails the install — the copy/registration
+ * REQUIRED capabilities are pending or unchecked. An unmet need never fails the install — the copy/registration
  * happened — but it is never reported as done either (EXP-01).
  */
 export function renderReadiness(rows: CapabilityReadiness[], heading: string): number {
@@ -601,14 +647,14 @@ export function renderReadiness(rows: CapabilityReadiness[], heading: string): n
   console.log(chalk.bold(`\n${heading}`));
   for (const r of rows) {
     const tag = r.state === "ready" ? chalk.green("ready    ") : r.state === "unchecked" ? chalk.cyan("unchecked") : r.state === "n/a" ? chalk.dim("n/a      ") : chalk.yellow("pending  ");
-    console.log(`  ${tag}  ${chalk.bold(r.productId)} — ${r.label}${r.optional && r.state !== "n/a" ? chalk.dim(" (optional)") : ""}`);
+    console.log(`  ${tag}  ${chalk.bold(r.productId)} — ${r.label}${r.neededFor ? chalk.dim(` (${r.neededFor})`) : r.optional && r.state !== "n/a" ? chalk.dim(" (optional)") : ""}`);
     for (const n of r.needs) {
       const mark = !n.met ? chalk.yellow("✗") : n.verified === false ? chalk.cyan("?") : chalk.green("✓");
       console.log(`             ${mark} ${n.need}: ${chalk.dim(n.detail)}`);
       if (!n.met && n.remedy) console.log(`               ${chalk.cyan("→")} ${n.remedy}`);
     }
   }
-  return rows.filter((r) => r.state === "pending" && !r.optional).length;
+  return rows.filter((r) => !r.optional && (r.state === "pending" || r.state === "unchecked")).length;
 }
 
 /** Script slugs → registry `hosts`; `undefined` ⇒ every capability applies. */
@@ -738,17 +784,17 @@ function productIdsFromSelection(selection: UserSelection): string[] {
 /** Where Studio opens on a default `wicked-crew serve` (crew's DEFAULT_DAEMON_PORT). */
 export const STUDIO_URL = "http://127.0.0.1:7701";
 
-/** Was wicked-crew installed here, and can its daemon run jobs (its readiness rows)? */
+/** Did the declared Crew prerequisite checks pass? Startup itself is not exercised. */
 export type CrewState = "absent" | "ready" | "pending";
 
 export function crewStateOf(productIds: string[], rows: CapabilityReadiness[]): CrewState {
   if (!productIds.includes("wicked-crew")) return "absent";
-  return rows.some((r) => r.productId === "wicked-crew" && r.state !== "ready" && r.state !== "n/a") ? "pending" : "ready";
+  return rows.some((r) => r.productId === "wicked-crew" && !r.optional && r.state !== "ready" && r.state !== "n/a") ? "pending" : "ready";
 }
 
-/** The two lines that say exactly how to open Studio. */
+/** How to open Studio and what the first start still needs to verify. */
 export function startStudioLines(): string {
-  return `  ${chalk.bold("wicked-crew serve")}   ${chalk.dim("(or: npx wicked-crew serve)")}\n  then open ${chalk.bold(STUDIO_URL)}`;
+  return `  ${chalk.bold("wicked-crew serve")}   ${chalk.dim("(or: npx wicked-crew serve)")}\n  If Crew is already running, let active jobs finish, then restart the service and verify its version.\n  Before committing or opening a pull request, check the matching Readiness rows.\n  First start may download Garden's Python packages. Check Crew's output for sync errors.\n  When Crew starts, open ${chalk.bold(STUDIO_URL)}`;
 }
 
 /**
@@ -758,11 +804,11 @@ export function startStudioLines(): string {
 export function doneLine(flags: Pick<DispatchFlags, "dryRun">, pending: number, crew: CrewState = "absent"): string {
   if (flags.dryRun) return chalk.green("\nDry run complete — nothing was installed or written.");
   if (crew === "pending") {
-    return chalk.yellow("\nInstalled, but Wicked Crew can't run jobs yet — see its pending line(s) under Readiness above. Once they are met, start Wicked Studio:\n") + startStudioLines();
+    return chalk.yellow("\nInstalled. Some Crew requirements are pending or unchecked. See Readiness for the affected work. Once the startup requirements are met, start Wicked Studio:\n") + startStudioLines();
   }
   if (pending > 0) {
-    const more = chalk.yellow(`\nInstalled, but ${pending} capability(ies) are pending — see Readiness above for what each still needs.`);
-    return crew === "ready" ? `${more}\n${chalk.green("Wicked Crew is ready. Start Wicked Studio:")}\n${startStudioLines()}` : more;
+    const more = chalk.yellow(`\nInstalled. ${pending} required ${pending === 1 ? "capability is" : "capabilities are"} pending or unchecked. See Readiness above.`);
+    return crew === "ready" ? `${more}\n${chalk.green("Crew's prerequisite checks passed. Start Wicked Studio:")}\n${startStudioLines()}` : more;
   }
   if (crew === "ready") return `${chalk.green("\nDone! Start Wicked Studio:")}\n${startStudioLines()}`;
   return chalk.green("\nDone! Start your coding agent to activate the installed tools.");
@@ -783,15 +829,11 @@ function installOptionsFrom(flags: DispatchFlags): InstallOptions {
   };
 }
 
-async function installDirectly(products: Product[], flags: DispatchFlags): Promise<InstallResult[]> {
+async function installDirectly(products: Product[], flags: DispatchFlags) {
   const options = installOptionsFrom(flags);
-  const results: InstallResult[] = [];
-
-  for (const product of products) {
+  return runInstallPlan(products, async (product) => {
     console.log(`${chalk.cyan("→")} ${chalk.bold(product.displayName)}${flags.dryRun ? chalk.dim(" [dry-run]") : ""}`);
     const result = await installProduct(product, options);
-    results.push(result);
-
     if (!result.success) {
       console.log(chalk.red(`  failed — ${result.message}`));
     } else if (result.planned) {
@@ -802,8 +844,8 @@ async function installDirectly(products: Product[], flags: DispatchFlags): Promi
     } else {
       console.log(chalk.green(`  done — ${result.message}`));
     }
-  }
-  return results;
+    return result;
+  });
 }
 
 /**
@@ -819,20 +861,19 @@ export function directHostsFor(results: Array<Pick<InstallResult, "productId" | 
 }
 
 async function legacyInstall(selection: UserSelection, flags: DispatchFlags): Promise<void> {
-  const all = [...selection.addedDeps, ...selection.products]; // deps first
+  const all = [...selection.addedDeps, ...selection.products];
   try {
     validatePluginInputs(all, flags); // before the first dependency is installed
   } catch (err) {
     console.error(chalk.red(err instanceof Error ? err.message : String(err)));
     process.exit(1);
   }
-  if (pairingRefused(all.map((p) => p.id), flags)) process.exit(1);
-  if (!await prepareUv(all.map((p) => p.id), flags)) process.exit(1);
+  if (!await prepareProducts(all.map((p) => p.id), flags)) process.exit(1);
   await prepareClaudePython(all, ["claude"], flags);
   console.log(chalk.bold(flags.dryRun
     ? "\nDry run (direct) — printing the plan; nothing will be installed or written.\n"
     : "\nInstalling (direct)...\n"));
-  const results = await installDirectly(all, flags);
+  const { results, held, successful } = await installDirectly(all, flags);
 
   console.log(chalk.bold("\nSummary:"));
   for (const r of results) {
@@ -840,6 +881,7 @@ async function legacyInstall(selection: UserSelection, flags: DispatchFlags): Pr
     console.log(`  ${icon} ${r.message}`);
   }
 
+  for (const message of held) console.log(chalk.red(`  ✗ ${message}`));
   const failures = results.filter((r) => !r.success && !r.skipped);
   const manuals = results.filter((r) => r.skipped);
 
@@ -855,10 +897,10 @@ async function legacyInstall(selection: UserSelection, flags: DispatchFlags): Pr
   }
 
   // The direct path registers plugins with Claude Code; every other product is machine-wide.
-  const crewRun = crewSteps(all.map((p) => p.id), flags);
-  const rows = readinessFor(all.map((p) => p.id), ["claude"], flags, undefined, directHostsFor(results));
+  const crewRun = crewSteps(successful, flags);
+  const rows = readinessFor(successful, ["claude"], flags, undefined, directHostsFor(results));
   const pending = renderReadiness(rows, flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):");
-  if (finishRun("legacy", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf(all.map((p) => p.id), rows) }) !== 0) process.exit(1);
+  if (finishRun("legacy", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf(successful, rows) }) !== 0) process.exit(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -966,8 +1008,7 @@ async function runInstallDirect(productIds: string[], flags: DispatchFlags): Pro
     process.exit(1);
   }
 
-  if (pairingRefused([...added, ...selected].map((p) => p.id), flags)) process.exit(1);
-  if (!await prepareUv([...added, ...selected].map((p) => p.id), flags)) process.exit(1);
+  if (!await prepareProducts([...added, ...selected].map((p) => p.id), flags)) process.exit(1);
 
   if (added.length > 0) {
     console.log(chalk.cyan(`Adding required dependencies: ${added.map(p => p.displayName).join(", ")}\n`));
@@ -976,17 +1017,18 @@ async function runInstallDirect(productIds: string[], flags: DispatchFlags): Pro
     console.log(chalk.cyan("Dry run — printing the plan; nothing will be installed or written.\n"));
   }
 
-  const results = await installDirectly([...added, ...selected], flags);
+  const { results, held, successful } = await installDirectly([...added, ...selected], flags);
+  for (const message of held) console.log(chalk.red(`  ✗ ${message}`));
   const failures = results.filter((r) => !r.success && !r.skipped);
   hostSkillsStep(results.filter((r) => r.success && !r.skipped).map((r) => r.productId), flags);
-  const crewRun = crewSteps([...added, ...selected].map((p) => p.id), flags);
-  const rows = readinessFor([...added, ...selected].map((p) => p.id), ["claude"], flags, undefined, directHostsFor(results));
+  const crewRun = crewSteps(successful, flags);
+  const rows = readinessFor(successful, ["claude"], flags, undefined, directHostsFor(results));
   const pending = renderReadiness(
     rows,
     flags.dryRun ? "Readiness preflight (PATH probes only under --dry-run — nothing was installed):" : "Readiness (checked after install):",
   );
 
-  if (finishRun("direct", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf([...added, ...selected].map((p) => p.id), rows) }) !== 0) process.exit(1);
+  if (finishRun("direct", { flags, failures: failures.length, crew: crewRun, pending, crewState: crewStateOf(successful, rows) }) !== 0) process.exit(1);
 }
 
 /** Worst-first: the aggregate across config dirs is the lowest-ranked state. */
@@ -1207,7 +1249,7 @@ function printHelp(): void {
     "                                   default: $CLAUDE_CONFIG_DIR, else ~/.claude)",
     "  --source-root <dir>              Register wicked-garden from the local checkout <dir>/wicked-garden instead of GitHub",
     "  --force                          Pass --force through to per-CLI install scripts (interactive path)",
-    "  --offline                        Readiness check makes no network lookup (an npx fallback is reported as not checked)",
+    "  --offline                        Skip npm fallback and GitHub sign-in checks in readiness. Installation can still use the network.",
   ].join("\n"));
 }
 
