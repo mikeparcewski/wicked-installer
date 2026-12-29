@@ -211,42 +211,92 @@ if [ "$PART" = over-crew ]; then
   # service unit really carries (launchd plist EnvironmentVariables.PATH). Fixed words only; never a path or version string.
   PLIST=$HOME/Library/LaunchAgents/com.wickedagile.wicked-crew.plist
   service_path() { plutil -extract EnvironmentVariables.PATH raw -o - "$PLIST" 2>/dev/null; }
-  prereqs() {  # prereqs <tag> <PATH value>: uv, python >= 3.10, wicked-crew, and the Garden beside that crew, resolved in <PATH>
-    local tag=$1 P=$2 uvp py pyv crew real g gv okall=yes
+  # The env crew really runs with: the shell's (pre-boot), or the launchd unit's EnvironmentVariables (service). Only the
+  # names crew's Garden search reads (crew 0.28.7 dist/skills/plugin-source.js:1-12, :79-92, :419-470) plus PATH/HOME.
+  unit_env() { plutil -extract "EnvironmentVariables.$1" raw -o - "$PLIST" 2>/dev/null || true; }
+  # garden_resolve <tag> <shell|service>: Crew's own search order, first hit wins:
+  #   env (WICKED_CREW_SKILLS_SOURCE) > claude-cache (<cfg>/plugins/cache/wicked-garden/wicked-garden/<semver>, highest; each
+  #   CLAUDE_CONFIG_DIR entry then ~/.claude) > installer-copy (<cfg>/plugins/wicked-garden) > npm-global (a wicked-garden
+  #   launcher on PATH, then the package beside crew) > codex-cache (<CODEX_HOME|~/.codex>/plugins/cache/*/wicked-garden/<semver>).
+  # Every candidate needs .claude-plugin/plugin.json with a version. Records the first hit's class and whether its version is
+  # EXPECT_GARDEN (fixed words; never a path or a version); fails when nothing is found or the first hit is not EXPECT_GARDEN.
+  GARDEN_CLASS=""
+  garden_resolve() {
+    local tag=$1 src=$2 gp gh gc gx go crew="" out cls ver
+    if [ "$src" = service ]; then gp=$(service_path); gh=$(unit_env HOME); gh=${gh:-$HOME}; gc=$(unit_env CLAUDE_CONFIG_DIR); gx=$(unit_env CODEX_HOME); go=$(unit_env WICKED_CREW_SKILLS_SOURCE)
+    else gp=$PATH; gh=$HOME; gc=${CLAUDE_CONFIG_DIR:-}; gx=${CODEX_HOME:-}; go=${WICKED_CREW_SKILLS_SOURCE:-}; fi
+    crew=$(PATH=$gp command -v wicked-crew 2>/dev/null) || crew=""
+    out=$(G_PATH=$gp G_HOME=$gh G_CCD=$gc G_CODEX=$gx G_OVR=$go G_CREW=$crew node -e '
+      const fs=require("node:fs"), p=require("node:path"), want=process.argv[1], E=process.env;
+      const ver=(d)=>{ try { const v=JSON.parse(fs.readFileSync(p.join(d,".claude-plugin","plugin.json"),"utf8")).version; return typeof v==="string"&&v?v:null; } catch { return null; } };
+      const isDir=(d)=>{ try { return fs.lstatSync(d).isDirectory(); } catch { return false; } };
+      const sv=(s)=>/^\d+\.\d+\.\d+$/.test(s)?s.split(".").map(Number):null;
+      const cmp=(a,b)=>{ for(let i=0;i<3;i++){ if(a[i]!==b[i]) return a[i]-b[i]; } return 0; };
+      const cacheHit=(dir)=>{ let best=null; let names=[]; try { names=fs.readdirSync(dir); } catch { return null; }
+        for (const n of names) { const s=sv(n), d=p.join(dir,n); if(!s||!isDir(d)) continue; const v=ver(d); if(v!==n) continue; if(!best||cmp(s,best.s)>0) best={s,d,v}; } return best&&{d:best.d,v:best.v}; };
+      const hits=[]; const add=(cls,d,v)=>{ if(v) hits.push({cls,d,v}); };
+      if (E.G_OVR) add("env", E.G_OVR, ver(E.G_OVR));
+      const cfgs=[]; const seen=new Set();
+      for (const c of [...(E.G_CCD||"").split(p.delimiter), p.join(E.G_HOME,".claude")]) { if(!c) continue; const k=p.resolve(c); if(seen.has(k)) continue; seen.add(k); cfgs.push(c); }
+      for (const c of cfgs) { const h=cacheHit(p.join(c,"plugins","cache","wicked-garden","wicked-garden")); if(h) add("claude-cache",h.d,h.v); }
+      for (const c of cfgs) { const d=p.join(c,"plugins","wicked-garden"); if(isDir(d)) add("installer-copy",d,ver(d)); }
+      for (const b of (E.G_PATH||"").split(p.delimiter)) { if(!b) continue; const l=p.join(b,"wicked-garden"); if(!fs.existsSync(l)) continue;
+        let r=null; try { r=fs.realpathSync(l); } catch {}
+        for (const d of [...(r?[p.dirname(r)]:[]), p.resolve(b,"..","lib","node_modules","wicked-garden")]) add("npm-global",d,ver(d)); }
+      if (E.G_CREW) { try { let d=p.dirname(fs.realpathSync(E.G_CREW)); while(d!==p.dirname(d)&&p.basename(d)!=="wicked-crew") d=p.dirname(d); add("npm-global",p.join(p.dirname(d),"wicked-garden"),ver(p.join(p.dirname(d),"wicked-garden"))); } catch {} }
+      const cx=E.G_CODEX||p.join(E.G_HOME,".codex"); let mk=[]; try { mk=fs.readdirSync(p.join(cx,"plugins","cache")).sort(); } catch {}
+      for (const m of mk) { const h=cacheHit(p.join(cx,"plugins","cache",m,"wicked-garden")); if(h) add("codex-cache",h.d,h.v); }
+      for (const h of hits) console.log("candidate "+h.cls+" "+(h.v===want?"match":"mismatch"));
+      if (!hits.length) { console.log("first none absent"); } else { console.log("first "+hits[0].cls+" "+(hits[0].v===want?"match":"mismatch")); }
+    ' "$EXPECT_GARDEN" 2>/dev/null) || out="first unreadable absent"
+    while IFS= read -r l; do case "$l" in candidate\ *) st "garden-$tag-${l}";; esac; done <<< "$out"
+    cls=$(sed -n 's/^first \([a-z-]*\) .*/\1/p' <<< "$out"); ver=$(sed -n 's/^first [a-z-]* \([a-z]*\)$/\1/p' <<< "$out")
+    st "garden-$tag-first ${cls:-none}"; st "garden-$tag-first-version ${ver:-absent}"
+    GARDEN_CLASS=${cls:-none}
+    [ -n "$cls" ] && [ "$cls" != none ] && [ "$cls" != unreadable ] && [ "$ver" = match ] || { st "failed-check garden-$tag"; return 1; }
+  }
+  # prereqs <tag> <PATH value>: uv and wicked-crew resolved in <PATH>, and a Python crew's skills env can use. Crew builds that
+  # env with `uv sync --no-dev` in the baseline (crew 0.28.7 dist/skills/venv.js:2-11, :39-69), so uv selects the Python:
+  # one it finds (>= 3.10) or a uv-managed download (uv's default). Classes: path (python3 >= 3.10 on <PATH>), uv-found
+  # (`uv python find '>=3.10'`), uv-download (no Python found, uv downloads allowed: UV_PYTHON_DOWNLOADS not "never"),
+  # none. The skills env itself is then proven by skills.state "published" (skills_live), which fails if uv sync failed.
+  prereqs() {
+    local tag=$1 P=$2 uvp py pyv crew okall=yes pyc=none
     [ -n "$P" ] && st "prereq-$tag-path present" || { st "prereq-$tag-path absent"; st "failed-check prereq-$tag-path"; return 1; }
     uvp=$(PATH=$P command -v uv 2>/dev/null) || uvp=""
-    if [ -n "$uvp" ] && PATH=$P uv --version > /dev/null 2>&1; then st "prereq-$tag-uv yes"; else st "prereq-$tag-uv no"; okall=no; fi
+    if [ -n "$uvp" ] && PATH=$P uv --version > /dev/null 2>&1; then st "prereq-$tag-uv yes"; else st "prereq-$tag-uv no"; okall=no; uvp=""; fi
     py=$(PATH=$P command -v python3 2>/dev/null) || py=""
     pyv=$( [ -n "$py" ] && "$py" -c 'import sys; print("ok" if sys.version_info[:2] >= (3,10) else "old")' 2>/dev/null) || pyv=""
-    case "$pyv" in ok) st "prereq-$tag-python supported" ;; old) st "prereq-$tag-python too-old"; okall=no ;; *) st "prereq-$tag-python absent"; okall=no ;; esac
+    case "$pyv" in ok) st "prereq-$tag-python3 supported" ;; old) st "prereq-$tag-python3 too-old" ;; *) st "prereq-$tag-python3 absent" ;; esac
+    if [ "$pyv" = ok ]; then pyc=path
+    elif [ -n "$uvp" ] && PATH=$P uv python find '>=3.10' > /dev/null 2>&1; then pyc=uv-found
+    elif [ -n "$uvp" ] && [ "${UV_PYTHON_DOWNLOADS:-automatic}" != never ]; then pyc=uv-download
+    fi
+    st "prereq-$tag-python-for-skills $pyc"; [ "$pyc" != none ] || okall=no
     crew=$(PATH=$P command -v wicked-crew 2>/dev/null) || crew=""
     if [ -n "$crew" ]; then st "prereq-$tag-crew yes"; else st "prereq-$tag-crew no"; okall=no; fi
-    # Garden as crew resolves it: the wicked-garden package beside the resolved wicked-crew package (npm global layout)
-    gv=""
-    if [ -n "$crew" ]; then
-      real=$(node -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$crew" 2>/dev/null) || real=""
-      g=$(node -e 'const p=require("node:path");let d=p.dirname(process.argv[1]);while(d!==p.dirname(d)&&p.basename(d)!=="wicked-crew")d=p.dirname(d);console.log(p.join(p.dirname(d),"wicked-garden"))' "$real" 2>/dev/null) || g=""
-      gv=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$g/package.json" 2>/dev/null) || gv=""
-      [ -f "$g/.claude-plugin/plugin.json" ] || gv=""
-    fi
-    if [ -z "$gv" ]; then st "prereq-$tag-garden-beside-crew absent"; okall=no
-    elif [ "$gv" = "$EXPECT_GARDEN" ]; then st "prereq-$tag-garden-beside-crew match"
-    else st "prereq-$tag-garden-beside-crew mismatch"; okall=no; fi   # a fixed word: the version itself is never written
-    if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; okall=no; fi
+    if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; fi   # recorded; Garden itself is judged by garden_resolve (crew's order)
     [ "$okall" = yes ] || { st "failed-check prereq-$tag"; return 1; }
   }
-  # Skills: crew launches nothing (run-evals included: base_skill_ref) without a skills root. The supported 0.28.7 setup is
-  # Crew with its matching Garden; both are pinned (START, EXPECT_GARDEN). Checked before the daemon starts, and live on
-  # /diagnostics after the start and after each restart. Recorded in stage-diag.txt as fixed words only (never paths).
-  garden_installed() {  # garden_installed <tag>: the global wicked-garden is EXPECT_GARDEN and is a plugin root crew can load
-    local root v pj=no
-    root=$(npm root -g 2>/dev/null) || root=""
-    v=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$root/wicked-garden/package.json" 2>/dev/null) || v=""
-    [ -f "$root/wicked-garden/.claude-plugin/plugin.json" ] && pj=yes
-    if [ -z "$v" ]; then st "skills-$1-garden-version absent"; elif [ "$v" = "$EXPECT_GARDEN" ]; then st "skills-$1-garden-version match"; else st "skills-$1-garden-version mismatch"; fi
-    st "skills-$1-garden-plugin-json $pj"
-    [ -n "$v" ] && [ "$v" = "$EXPECT_GARDEN" ] && [ "$pj" = yes ] || { st "failed-check skills-$1-garden"; return 1; }
+  # skills_source_live <tag>: the source crew ACTUALLY seeded its published baseline from, read from crew's own GET /skills
+  # (crew 0.28.7 dist/api/skills.js:169-178: { manifest, current, installed, ... }; manifest.baselines[manifest.baseline]
+  # .source.kind, dist/skills/store.js:784-791, :1448; kinds as in dist/skills/runtime.js:88-100). Fixed classes:
+  # claude-plugin-cache=claude-cache, installer-copy, npm-global, codex-plugin-cache=codex-cache, checkout|plugin-dir=env.
+  # Fails unless it equals the file check's first hit (GARDEN_CLASS) and its plugin version is EXPECT_GARDEN.
+  skills_source_live() {
+    local tag=$1 c body=$OUT/skills-$1.json out kind vm
+    c=$(http_to GET /skills "$body"); st "skills-source-$tag-http $c"
+    out=$(node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const m=j.manifest||{}; const b=(m.baselines||{})[m.baseline]||{}; const s=b.source||{};
+      const map={"claude-plugin-cache":"claude-cache","installer-copy":"installer-copy","npm-global":"npm-global","codex-plugin-cache":"codex-cache","checkout":"env","plugin-dir":"env"};
+      console.log((map[s.kind]||(s.kind?"other":"absent"))+" "+(s.plugin_version===process.argv[2]?"match":(s.plugin_version?"mismatch":"absent")));' "$body" "$EXPECT_GARDEN" 2>/dev/null) || out="unreadable absent"
+    kind=${out%% *}; vm=${out#* }
+    st "skills-source-$tag-kind $kind"; st "skills-source-$tag-version $vm"
+    if [ "$kind" = "$GARDEN_CLASS" ]; then st "skills-source-$tag-agrees yes"; else st "skills-source-$tag-agrees no"; fi
+    [ "$c" = 200 ] && [ "$kind" = "$GARDEN_CLASS" ] && [ "$vm" = match ] || { st "failed-check skills-source-$tag"; echo "crew's resolved skills source differs from the file check ($tag)"; return 1; }
   }
+  # Skills: crew launches nothing (run-evals included: base_skill_ref) without a skills root. Checked before the daemon
+  # starts (garden_resolve, crew's own search order), and live after the start and after each restart (skills_live:
+  # skills.state "published"; skills_source_live: the source crew actually used). Fixed words only (never paths).
   skills_live() {  # skills_live <tag>: /diagnostics skills.state must become "published" (publishing is waited out, 60 s)
     local i d state="" body=$OUT/diag-skills-$1.json
     for i in $(seq 1 30); do
@@ -277,13 +327,29 @@ if [ "$PART" = over-crew ]; then
     st "snapshot-$1-npm-ls-exit $rc"; [ "$rc" = 0 ] || { st "failed-check snapshot-$1-npm-ls"; return 1; }
   }
   # service-diag.txt (published): which s1 sub-step failed and why, as fixed words and counts only (no paths, no text).
+  # Step 09: the known tooling at the start, before anything is installed (fixed words; only node and npm are required
+  # here: uv comes from the installer in step 10, and Python is judged per crew's own use in prereqs).
+  tooling() {
+    : > "$SD"; st "stage 09"
+    local v py pyv
+    v=$(node --version 2>/dev/null) || v=""
+    if [ -n "$v" ] && [ "$v" = "v${RUN_NODE:-}" ]; then st "tool-node match"; elif [ -n "$v" ]; then st "tool-node mismatch"; else st "tool-node absent"; fi
+    if command -v npm > /dev/null 2>&1; then st "tool-npm yes"; else st "tool-npm no"; fi
+    if command -v uv > /dev/null 2>&1; then st "tool-uv yes"; else st "tool-uv no"; fi
+    py=$(command -v python3 2>/dev/null) || py=""
+    pyv=$( [ -n "$py" ] && "$py" -c 'import sys; v=sys.version_info[:2]; print("supported" if v >= (3,10) else "too-old")' 2>/dev/null) || pyv=""
+    st "tool-python3 ${pyv:-absent}"
+    if command -v plutil > /dev/null 2>&1; then st "tool-plutil yes"; else st "tool-plutil no"; fi
+    [ "$v" = "v${RUN_NODE:-}" ] && command -v npm > /dev/null 2>&1 && command -v plutil > /dev/null 2>&1 || { st "failed-check tooling"; exit 1; }
+  }
+  check 09-tooling-precheck tooling
   s1() {
     local D=$OUT/service-diag.txt rc=0 v code i reached=no p
     local -A http=()
     : > "$D"
     sd() { echo "$*" >> "$D"; }
     if launchctl print "gui/$(id -u)" > /dev/null 2>&1; then sd "launchctl-gui-domain yes"; else sd "launchctl-gui-domain no"; fi
-    : > "$SD"; st "stage 10"
+    st "stage 10"
     # The supported, fully provisioned 0.28.7 setup: installed the way users had it, by the released installer 0.11.9
     # (crew, its Garden, Estate and uv; seatless, no agent credentials). 02-served pinned crew to START.
     npx -y wicked-installer@0.11.9 install wicked-crew > "$OUT/npm-crew.txt" 2>&1 || rc=$?
@@ -293,8 +359,8 @@ if [ "$PART" = over-crew ]; then
     [ "$rc" = 0 ] || { sd "failed-substep npm-install"; exit 1; }
     v=$(crew_version) || v=""
     if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "crew-version match"; else sd "crew-version mismatch"; sd "failed-substep crew-version"; exit 1; fi
-    garden_installed before-start || { sd "failed-substep skills-before-start"; exit 1; }
     prereqs pre-boot "$PATH" || { sd "failed-substep prereq-pre-boot"; exit 1; }
+    garden_resolve pre-boot shell || { sd "failed-substep garden-pre-boot"; exit 1; }
     rc=0; wicked-crew serve --install-service > "$OUT/service.txt" 2>&1 || rc=$?
     sd "service-install-exit $rc"
     for p in "installed|login service installed" "refused-npx-cache|runs from the npx cache" "refused-credential|serve options carry a credential" \
@@ -307,6 +373,7 @@ if [ "$PART" = over-crew ]; then
     done | awk '{k=$1" "$2; c[k]+=$3} END {for (k in c) print k, c[k]}' | LC_ALL=C sort >> "$D"
     [ "$rc" = 0 ] || { sd "failed-substep service-install"; exit 1; }
     prereqs service "$(service_path)" || { sd "failed-substep prereq-service"; exit 1; }
+    garden_resolve service service || { sd "failed-substep garden-service"; exit 1; }
     for i in $(seq 1 90); do
       code=$(curl -s -o /dev/null -w '%{http_code}' "$API/diagnostics" 2>/dev/null) || code=${code:-000}
       [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
@@ -327,6 +394,7 @@ if [ "$PART" = over-crew ]; then
       *) if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then sd "daemon-version-shape semver"; else sd "daemon-version-shape other"; fi ;; esac
     if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "daemon-version match"; else sd "daemon-version mismatch"; sd "failed-substep daemon-version"; echo "daemon reports a version other than $START"; exit 1; fi
     skills_live after-start || { sd "failed-substep skills-after-start"; exit 1; }
+    skills_source_live after-start || { sd "failed-substep skills-source-after-start"; exit 1; }
   }
   check 10-crew-and-service s1
   s2() {
@@ -381,9 +449,10 @@ if [ "$PART" = over-crew ]; then
     restart || { st "failed-check s12-restart"; echo "service restart failed"; exit 1; }
     [ "$(daemon_version)" = "$EXPECT_CREW" ] || { st "failed-check s12-daemon-version"; echo "daemon after restart reports another version"; exit 1; }
     prereqs service-after-upgrade-restart "$(service_path)" || exit 1
+    # the final dependencies the installer leaves, and the Garden launchd's crew resolves
+    garden_resolve after-upgrade service || exit 1
     skills_live after-upgrade-restart || exit 1
-    # the final dependencies the installer leaves, and the Garden launchd's crew resolves (published skills above)
-    garden_installed after-upgrade || exit 1
+    skills_source_live after-upgrade-restart || exit 1
     v=$(wicked-installer --version 2>/dev/null | tr -d '[:space:]v') || v=""
     if [ "$v" = 0.11.10 ]; then st "s12-installer-version match"; else st "s12-installer-version mismatch"; st "failed-check s12-installer-version"; exit 1; fi
     snapshot after || exit 1
@@ -402,7 +471,9 @@ if [ "$PART" = over-crew ]; then
     [ "$rc" = 0 ] || { st "failed-check s13-install"; exit 1; }
     restart || { st "failed-check s13-restart"; exit 1; }
     prereqs service-after-second-restart "$(service_path)" || exit 1
+    garden_resolve after-second-restart service || exit 1
     skills_live after-second-restart || exit 1
+    skills_source_live after-second-restart || exit 1
     snapshot again || exit 1
     cmp -s "$OUT/npm-global-after.txt" "$OUT/npm-global-again.txt" || { st "failed-check s13-global-packages"; echo "global packages changed"; exit 1; }
     cmp -s "$OUT/evals-after.json" "$OUT/evals-again.json" || { st "failed-check s13-eval-history"; echo "eval history changed"; exit 1; }
