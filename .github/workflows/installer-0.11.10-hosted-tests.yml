@@ -84,7 +84,7 @@ jobs:
                                # that GitHub could not assign still lets the next part try (runs-on has no OR-fallback)
       matrix:
         part: [t8-over-crew]   # T8 follow-up: only the open case (t7-names, t7-picker, t8-fault are not re-run)
-    runs-on: macos-26
+    runs-on: macos-15   # capacity alternative: the macOS 15 arm64 pool (bash pin arm64_sequoia)
     timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
