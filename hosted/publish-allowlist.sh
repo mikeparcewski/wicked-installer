@@ -10,6 +10,8 @@
 #   live-diag.txt  t9-cluster step 05: fixed words, counts, yes/no, bare snake_case codes (never installer text)
 #   access-diag.txt t9-cluster steps 02b and 07: fixed words and yes/no (k3s loader, socket ACL, restore)
 #   old-diag.txt   t8-fault step 04: 0.11.9's exit code, its four conditions, fixed-phrase counts, npm error codes
+#   service-diag.txt t8-over-crew step 10: failed sub-step, npm/service exit codes and classes, launchd gui domain, HTTP counts
+#   names-diag.txt t7-names step 05: the live install's exit code and bounded failure classes
 #   picker-diag.txt t7-picker step 04: last prompt reached, how expect ended, its exit code, fixed-phrase counts
 # Plus, generated here: SHA256SUMS (sum of every file left in <out>, so the full evidence stays bound to the run
 # without being published) and SUMMARY.txt (counts of PASS and FAIL lines, and whether the run stopped).
@@ -17,7 +19,7 @@ set -uo pipefail
 OUT=${1:?out}; PUB=${2:?public}
 mkdir -p "$PUB" || exit 1
 [ -d "$OUT" ] || { echo "no $OUT: publishing an empty summary"; printf 'pass 0\nfail 0\nstopped unknown\nout missing\n' > "$PUB/SUMMARY.txt"; exit 0; }
-for f in steps.txt platform.txt served.txt sha256sum-amd64.txt live-diag.txt access-diag.txt old-diag.txt picker-diag.txt; do
+for f in steps.txt platform.txt served.txt sha256sum-amd64.txt live-diag.txt access-diag.txt old-diag.txt picker-diag.txt names-diag.txt service-diag.txt; do
   [ -f "$OUT/$f" ] && { cp "$OUT/$f" "$PUB/$f" || exit 1; }
 done
 for f in "$OUT"/*.exit; do [ -f "$f" ] && { cp "$f" "$PUB/" || exit 1; }; done

@@ -47,6 +47,34 @@ export FORCE_COLOR=0
 { sw_vers; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
 API=http://127.0.0.1:7701/api/v1
+# fail_classes <transcript>: bounded failure classes for a published *-diag.txt (fixed words and counts only, never text).
+# Classes come from the installer's own fixed messages; "failed-class <product> <class> <n>" names the product id when
+# the class line mentions it as a whole word. HTTP statuses are counted; npm error codes only in npm's own anchored form
+# (^npm error code E…$, at most 24 characters). Bytes, not characters: invalid UTF-8 lines still count (LC_ALL=C grep -a).
+fail_classes() {
+  local t p id k line n
+  local -A cnt=() pc=()
+  t=$(LC_ALL=C perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; s/\0//g' "$1" 2>/dev/null) || t=""
+  for p in "release-api|could not read the " "download|could not download " "checksum|sha256 mismatch" "checksum-missing|cannot be verified" \
+           "extract|could not extract " "permission|could not write to " "permission|EACCES" "permission|ermission denied" \
+           "missing-cargo|cargo not found" "missing-tool|command not found" "missing-tool|ENOENT" "timeout|did not finish" \
+           "path|add it to PATH" "exit-code|exited with code" "exit-code|exit code"; do
+    k=${p%%|*}; n=$(LC_ALL=C grep -acF -- "${p#*|}" <<<"$t" || true); cnt[$k]=$(( ${cnt[$k]:-0} + n ))
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      for id in wicked-estate wicked-bus wicked-vault wicked-garden wicked-interactive wicked-studio wicked-crew wicked-core uv; do
+        if LC_ALL=C grep -aqE -- "(^|[^A-Za-z0-9_-])${id}([^A-Za-z0-9_-]|$)" <<<"$line"; then pc["$id $k"]=$(( ${pc["$id $k"]:-0} + 1 )); fi
+      done
+    done <<< "$(LC_ALL=C grep -aF -- "${p#*|}" <<<"$t" || true)"
+  done
+  for k in release-api download checksum checksum-missing extract permission missing-cargo missing-tool timeout path exit-code; do echo "class $k ${cnt[$k]:-0}"; done
+  for k in "${!pc[@]}"; do echo "failed-class $k ${pc[$k]}"; done | LC_ALL=C sort
+  for n in 401 403 404 408 429 500 502 503 504; do echo "http-$n $(LC_ALL=C grep -acF -- "HTTP $n" <<<"$t" || true)"; done
+  for p in "Wicked Estate" "Wicked Bus" "Wicked Vault" "Wicked Garden" "Wicked Interactive" "Wicked Studio" "Wicked Crew" "Wicked Core"; do
+    id=$(tr 'A-Z ' 'a-z-' <<<"$p"); echo "failed-mark $id $(LC_ALL=C grep -aF -- "$p" <<<"$t" | LC_ALL=C grep -acF '✗' || true)"
+  done
+  LC_ALL=C grep -aoE '^npm (error|ERR!) code E[A-Z0-9_]{1,24}$' <<<"$t" | awk '{print "npm-error-code", $NF}' | LC_ALL=C sort -u | head -5 || true
+}
 crew_version() { local v; v=$(wicked-crew --version) || return 1; [[ $v =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1; echo "${BASH_REMATCH[1]}"; }
 # status <file> <id...>: `wicked-installer status` exits 1 when wicked-garden is on no host (expected on a runner
 # without Claude Code; src/index.ts runStatus sets exitCode 1 then). Record the code; judge the content:
@@ -117,7 +145,8 @@ if [ "$PART" = fault ]; then
       echo "pairing-mentioned $(c 'pairing')"
       echo "manual-required $(c 'Manual installation required')"
       echo "npm-error-lines $(grep -c '^npm error' "$f" || true)"
-      grep -oE '^npm (error|ERR!) code [A-Z0-9_]+$' "$f" | awk '{print "npm-error-code", $NF}' | sort -u | head -5 || true
+      LC_ALL=C grep -aoE '^npm (error|ERR!) code E[A-Z0-9_]{1,24}$' "$f" | awk '{print "npm-error-code", $NF}' | LC_ALL=C sort -u | head -5 || true
+      fail_classes "$f"
     } > "$D"
     [ "$rc" = 0 ] || { echo "failed-check installer-exit" >> "$D"; echo "0.11.9 did not run to its normal end"; exit 1; }
     [ "$studio" = 1 ] || { echo "failed-check studio-planned-once" >> "$D"; echo "Studio not planned"; exit 1; }
@@ -140,7 +169,8 @@ fi
 
 if [ "$PART" = over-crew ]; then
   START=${START_CREW:-$EXPECT_CREW}
-  daemon_version() { local d; d=$(curl -fsS "$API/diagnostics") || return 1; jget 'j.crew' <<<"$d"; }
+  # crew 0.28.7's GET /api/v1/diagnostics reports its version at components.crew (dist/api/routes.js:2231), not at j.crew
+  daemon_version() { local d; d=$(curl -fsS "$API/diagnostics") || return 1; jget 'j.components.crew' <<<"$d"; }
   wait_daemon() { local i; for i in $(seq 1 90); do if curl -fsS -o /dev/null "$API/diagnostics"; then return 0; fi; sleep 2; done; return 1; }
   restart() { launchctl kickstart -k "gui/$(id -u)/com.wickedagile.wicked-crew" || return 1; sleep 3; wait_daemon; }
   snapshot() { # snapshot <tag>: each read must succeed
@@ -148,12 +178,50 @@ if [ "$PART" = over-crew ]; then
     curl -fsS "$API/testing/default-evals" > "$OUT/evals-$1.json" || return 1
     npm ls -g --depth=0 > "$OUT/npm-global-$1.txt" 2>&1 || return 1
   }
+  # service-diag.txt (published): which s1 sub-step failed and why, as fixed words and counts only (no paths, no text).
   s1() {
-    npm install -g "wicked-crew@$START" || exit 1
-    [ "$(crew_version)" = "$START" ] || exit 1
-    wicked-crew serve --install-service > "$OUT/service.txt" 2>&1 || exit 1
-    wait_daemon || { echo "daemon did not answer"; exit 1; }
-    [ "$(daemon_version)" = "$START" ] || { echo "daemon reports $(daemon_version)"; exit 1; }
+    local D=$OUT/service-diag.txt rc=0 v code i reached=no p
+    local -A http=()
+    : > "$D"
+    sd() { echo "$*" >> "$D"; }
+    if launchctl print "gui/$(id -u)" > /dev/null 2>&1; then sd "launchctl-gui-domain yes"; else sd "launchctl-gui-domain no"; fi
+    npm install -g "wicked-crew@$START" > "$OUT/npm-crew.txt" 2>&1 || rc=$?
+    cat "$OUT/npm-crew.txt"
+    sd "npm-exit $rc"
+    LC_ALL=C grep -aoE '^npm (error|ERR!) code E[A-Z0-9_]{1,24}$' "$OUT/npm-crew.txt" | awk '{print "npm-error-code", $NF}' | LC_ALL=C sort -u | head -5 >> "$D" || true
+    [ "$rc" = 0 ] || { sd "failed-substep npm-install"; exit 1; }
+    v=$(crew_version) || v=""
+    if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "crew-version match"; else sd "crew-version mismatch"; sd "failed-substep crew-version"; exit 1; fi
+    rc=0; wicked-crew serve --install-service > "$OUT/service.txt" 2>&1 || rc=$?
+    sd "service-install-exit $rc"
+    for p in "installed|login service installed" "refused-npx-cache|runs from the npx cache" "refused-credential|serve options carry a credential" \
+             "port-held|is already held by" "launchctl-failed|launchctl bootstrap" "launchctl-failed|launchctl bootout" "cmd-failed|failed (exit" \
+             "bootstrap-error|Bootstrap failed" "domain-missing|Could not find domain" "domain-unsupported|Domain does not support" \
+             "io-error|Input/output error" "permission|Operation not permitted" "permission|ermission denied" "not-found|No such file" \
+             "already-loaded|already loaded" "already-loaded|already bootstrapped" "already-loaded|Service is already" \
+             "disabled|is disabled" "systemd-missing|systemd is not running"; do
+      echo "service-class ${p%%|*} $(LC_ALL=C grep -acF -- "${p#*|}" "$OUT/service.txt" || true)"
+    done | awk '{k=$1" "$2; c[k]+=$3} END {for (k in c) print k, c[k]}' | LC_ALL=C sort >> "$D"
+    [ "$rc" = 0 ] || { sd "failed-substep service-install"; exit 1; }
+    for i in $(seq 1 90); do
+      code=$(curl -s -o /dev/null -w '%{http_code}' "$API/diagnostics" 2>/dev/null) || code=${code:-000}
+      [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+      http[$code]=$(( ${http[$code]:-0} + 1 ))
+      if [ "${code:0:1}" = 2 ]; then reached=yes; break; fi
+      sleep 2
+    done
+    sd "wait-daemon-reached $reached"
+    sd "wait-daemon-attempts $i"
+    for code in "${!http[@]}"; do echo "wait-http-$code ${http[$code]}"; done | LC_ALL=C sort >> "$D"
+    [ "$reached" = yes ] || { sd "failed-substep wait-daemon"; echo "daemon did not answer"; exit 1; }
+    # the field H8's harness read (j.crew), as a shape only: shows whether the old check could ever have matched
+    v=$(curl -fsS "$API/diagnostics" 2>/dev/null | jget 'j.crew' 2>/dev/null) || v=""
+    case "$v" in "") sd "toplevel-crew-shape empty" ;; undefined|null) sd "toplevel-crew-shape undefined" ;; *) sd "toplevel-crew-shape present" ;; esac
+    v=$(daemon_version) || v=""
+    # shape class only, never the raw value: semver | undefined | empty | other
+    case "$v" in "") sd "daemon-version-shape empty" ;; undefined|null) sd "daemon-version-shape undefined" ;;
+      *) if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then sd "daemon-version-shape semver"; else sd "daemon-version-shape other"; fi ;; esac
+    if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "daemon-version match"; else sd "daemon-version mismatch"; sd "failed-substep daemon-version"; echo "daemon reports a version other than $START"; exit 1; fi
   }
   check 10-crew-and-service s1
   s2() {

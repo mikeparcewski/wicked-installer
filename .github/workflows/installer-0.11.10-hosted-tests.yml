@@ -1,77 +1,87 @@
 # T7, T8, T9 for wicked-installer 0.11.10 on clean GitHub-hosted runners.
-# ALTERNATIVE (macOS 26): pack and T7/T8 on macos-26 arm64 (claim: "T7/T8 on macOS 26"); macOS jobs run one at a time.
-# Lives ONLY on the throwaway branch `test/0.11.10-hosted-h8` (never merged, deleted after collection).
+# DIAGNOSTIC FOLLOW-UP of H8 (run 52410761614): the four open macOS cases (t7-names, t7-picker, t8-fault, t8-over-crew) on macos-26
+# arm64, with bounded failure classes published. No pack on a Mac: the package is H8's own pack output (artifact `in`
+# 18098449877 of run 52410761614, built by that run's macOS pack job from 57115f1d), accepted on Linux only if its digest,
+# sha256, SRI and every file equal the slot pins. Scripts come from this commit. No Linux T9 job: T9 passed in H8.
+# Lives ONLY on the throwaway branch `test/0.11.10-hosted-h8-mac` (never merged, deleted after collection).
 # Runs on the push of that branch only: no manual dispatch, no tag, no npm publish, no secrets, read-only token,
-# GitHub-hosted runners only. The package is built from commit 57115f1d itself and must equal the local slot's
-# package (same files and bytes per file, same npm integrity, same version) before any part runs.
+# GitHub-hosted runners only. The package (H8's pack of commit 57115f1d) must equal the local slot's package (same files
+# and bytes per file, same npm integrity, same version) before any part runs.
 name: installer 0.11.10 hosted tests (throwaway branch)
 on:
   push:
-    branches: [test/0.11.10-hosted-h8]
+    branches: [test/0.11.10-hosted-h8-mac]
 permissions:
   contents: read
+  actions: read            # to download the `in` artifact of run 52410761614 in this repository
 concurrency:
-  group: installer-0.11.10-hosted
+  group: installer-0.11.10-hosted-h8-mac   # its own group: never cancels or waits behind H8
   cancel-in-progress: false
 env:
+  H8_RUN_ID: '52410761614'
+  H8_IN_ARTIFACT_ID: '18098449877'
+  H8_IN_DIGEST: 'sha256:612b190fceccdc80974ecb01650fa982bb6426423102afcc9c494b786e74699b'
+  TGZ_SHA256: 842f2f9171f6ef6e7c854817102d225a6a8de3df97814742478e85d5cbd2041d
   SOURCE_COMMIT: 57115f1d7375ab56c6316af159ace66aa70830c5   # the 0.11.10 draft with the cluster-step fix (H8)
   PACK_NODE: '26.15.0'      # the slot packed with Node 26.15.0 and npm 11.21.3; same tar, gzip re-encoded with system zlib
   RUN_NODE: '22.12.0'       # what users run: Crew's floor (engines.node >=22.12.0)
 jobs:
-  pack:   # macOS arm64 only to reach the native /usr/bin/python3 with the system zlib (1.2.12) used by the slot
-    runs-on: macos-26
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: /bin/bash -eo pipefail {0}    # the image's bash 3.2 (Homebrew's bash is not on the macOS images)
+  accept-h8-pack:   # Linux: no macOS runner spent on a pack that H8 already built and checked
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { ref: '${{ env.SOURCE_COMMIT }}', persist-credentials: false, path: src }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false, path: harness }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version: '${{ env.PACK_NODE }}' }
-      - name: preflight every tool this job calls
-        run: /bin/bash harness/hosted/preflight-tools.sh pack-macos
-      - name: build and pack commit 57115f1d itself
-        working-directory: src
+        with: { node-version: '${{ env.RUN_NODE }}' }
+      - name: the artifact is H8's `in`, with its recorded digest (read-only API)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = macOS
-          test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          test "$(node --version)" = "v$PACK_NODE"
-          test "$(npm --version)" = 11.21.3
-          npm ci
-          npm run build
-          npm pack --ignore-scripts --json > ../pack.json
-          test -f wicked-installer-0.11.10.tgz
-      - name: npm SRI of the emitted archive, its exact tar, then (if needed) re-encode with the system zlib
+          command -v gh
+          command -v openssl
+          command -v sha256sum
+          got=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$H8_IN_ARTIFACT_ID" --jq '"\(.name) \(.workflow_run.id) \(.expired) \(.digest)"')
+          echo "artifact: $got"
+          test "$got" = "in $H8_RUN_ID false $H8_IN_DIGEST"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ env.H8_IN_ARTIFACT_ID }}
+          run-id: ${{ env.H8_RUN_ID }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: h8in
+      - name: accept only the slot's package (sha256, SRI, files, names, hashes, version), then this commit's scripts
         run: |
           set -euo pipefail
-          mkdir final
-          /bin/bash harness/hosted/reencode-pack.sh src/wicked-installer-0.11.10.tgz pack.json harness/hosted/slot.env final/wicked-installer-0.11.10.tgz
-      - name: final archive equals the slot's (count, names, hashes, version, integrity, archive sha256)
-        # Manifests sorted by path in the C locale at compare time (run 52360299236). npm's SRI was checked
-        # against the emitted archive in the step before; pack.json is not changed.
-        run: /bin/bash harness/hosted/compare-pack.sh final/wicked-installer-0.11.10.tgz harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
-      - name: inputs for the parts (the final, byte-identical archive only)
-        run: |
-          set -euo pipefail
-          s=$(shasum -a 256 final/wicked-installer-0.11.10.tgz | cut -d' ' -f1)
-          test "$s" = 842f2f9171f6ef6e7c854817102d225a6a8de3df97814742478e85d5cbd2041d
+          test "$(node --version)" = "v$RUN_NODE"
+          bash harness/hosted/preflight-tools.sh test-linux
+          tgz=$(find h8in -type f -name wicked-installer-0.11.10.tgz)
+          test "$(printf '%s\n' "$tgz" | grep -c .)" = 1
+          test "$(sha256sum "$tgz" | cut -d' ' -f1)" = "$TGZ_SHA256"
+          bash harness/hosted/compare-pack.sh "$tgz" harness/hosted/slot-manifest.txt harness/hosted/slot.env runner-manifest.txt
           mkdir in
-          cp final/wicked-installer-0.11.10.tgz harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/t9-cluster.sh harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh harness/hosted/brew-pinned.sh harness/hosted/brew-pins.txt runner-manifest.txt in/
-          sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$s/" harness/guest/expected.env > in/expected.env
+          cp "$tgz" in/wicked-installer-0.11.10.tgz
+          rm -rf h8in                     # nothing else from H8's artifact is used
+          cp harness/guest/t7-guest.sh harness/guest/t8-guest.sh harness/guest/picker.exp harness/hosted/redact-gate.sh harness/hosted/publish-allowlist.sh harness/hosted/preflight-tools.sh harness/hosted/brew-pinned.sh harness/hosted/brew-pins.txt runner-manifest.txt in/
+          sed "s/^TGZ_SHA256=.*/TGZ_SHA256=$TGZ_SHA256/" harness/guest/expected.env > in/expected.env
+          printf 'path h8-mac-diagnostic\nclaims T7/T8 on macOS 26 arm64 only\npack-run %s\npack-artifact %s %s\nsource-commit %s\nharness-commit %s\ntgz-sha256 %s\n' \
+            "$H8_RUN_ID" "$H8_IN_ARTIFACT_ID" "$H8_IN_DIGEST" "$SOURCE_COMMIT" "$GITHUB_SHA" "$TGZ_SHA256" > provenance.txt
+          cat provenance.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: in, path: in, retention-days: 1 }   # only passes the final archive and scripts to the next jobs
+        with: { name: in, path: in, retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: provenance, path: provenance.txt, retention-days: 7 }
 
   macos:   # T7 (no cluster: hosted macOS runners cannot run a local cluster) and T8 on macOS 26; each part on a fresh runner
-    needs: pack
+    needs: accept-h8-pack
     strategy:
       fail-fast: false
-      max-parallel: 1          # at most one macOS runner at a time (capacity)
+      max-parallel: 1          # one macOS runner at a time: never floods the pool H8 still waits on; fail-fast off, so a part
+                               # that GitHub could not assign still lets the next part try (runs-on has no OR-fallback)
       matrix:
         part: [t7-names, t7-picker, t8-fault, t8-over-crew]
     runs-on: macos-26
@@ -120,44 +130,6 @@ jobs:
         run: |
           /bin/bash in/publish-allowlist.sh out public || exit 1
           /bin/bash in/redact-gate.sh public || exit 1
-      - if: always() && steps.publish.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }
-
-  linux:   # T9 on the real platform, Linux x64: clean install without a cluster, and with k3s on the runner
-    needs: pack
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [t9-names, t9-cluster]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with: { name: in, path: in }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version: '${{ env.RUN_NODE }}' }
-      - name: preflight every tool this job calls
-        run: bash in/preflight-tools.sh test-linux
-      - name: run ${{ matrix.part }}
-        timeout-minutes: 50      # leaves the job time for the redaction gate and the upload
-        env: { SKIP_NODE: '1' }
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = Linux
-          test "$(uname -m)" = x86_64
-          test "$(node --version)" = "v$RUN_NODE"
-          case "${{ matrix.part }}" in
-            t9-names) bash in/t7-guest.sh names "$PWD/in" "$PWD/out" ;;
-            t9-cluster) bash in/t9-cluster.sh "$PWD/in" "$PWD/out" ;;
-          esac
-      - id: publish
-        if: always()
-        name: public folder from the allowlist only, then the redaction gate
-        run: |
-          bash in/publish-allowlist.sh out public || exit 1
-          bash in/redact-gate.sh public || exit 1
       - if: always() && steps.publish.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'result-${{ matrix.part }}', path: public, retention-days: 7 }

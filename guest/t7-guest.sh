@@ -47,6 +47,34 @@ export FORCE_COLOR=0
 . "$IN/expected.env"
 { sw_vers 2>/dev/null || cat /etc/os-release; uname -sm; date -u; } > "$OUT/platform.txt"
 if [ "${SKIP_NODE:-}" = 1 ]; then export PATH="$HOME/.local/bin:$PATH"; else export PATH="$HOME/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
+# fail_classes <transcript>: bounded failure classes for a published *-diag.txt (fixed words and counts only, never text).
+# Classes come from the installer's own fixed messages; "failed-class <product> <class> <n>" names the product id when
+# the class line mentions it as a whole word. HTTP statuses are counted; npm error codes only in npm's own anchored form
+# (^npm error code E…$, at most 24 characters). Bytes, not characters: invalid UTF-8 lines still count (LC_ALL=C grep -a).
+fail_classes() {
+  local t p id k line n
+  local -A cnt=() pc=()
+  t=$(LC_ALL=C perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; s/\0//g' "$1" 2>/dev/null) || t=""
+  for p in "release-api|could not read the " "download|could not download " "checksum|sha256 mismatch" "checksum-missing|cannot be verified" \
+           "extract|could not extract " "permission|could not write to " "permission|EACCES" "permission|ermission denied" \
+           "missing-cargo|cargo not found" "missing-tool|command not found" "missing-tool|ENOENT" "timeout|did not finish" \
+           "path|add it to PATH" "exit-code|exited with code" "exit-code|exit code"; do
+    k=${p%%|*}; n=$(LC_ALL=C grep -acF -- "${p#*|}" <<<"$t" || true); cnt[$k]=$(( ${cnt[$k]:-0} + n ))
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      for id in wicked-estate wicked-bus wicked-vault wicked-garden wicked-interactive wicked-studio wicked-crew wicked-core uv; do
+        if LC_ALL=C grep -aqE -- "(^|[^A-Za-z0-9_-])${id}([^A-Za-z0-9_-]|$)" <<<"$line"; then pc["$id $k"]=$(( ${pc["$id $k"]:-0} + 1 )); fi
+      done
+    done <<< "$(LC_ALL=C grep -aF -- "${p#*|}" <<<"$t" || true)"
+  done
+  for k in release-api download checksum checksum-missing extract permission missing-cargo missing-tool timeout path exit-code; do echo "class $k ${cnt[$k]:-0}"; done
+  for k in "${!pc[@]}"; do echo "failed-class $k ${pc[$k]}"; done | LC_ALL=C sort
+  for n in 401 403 404 408 429 500 502 503 504; do echo "http-$n $(LC_ALL=C grep -acF -- "HTTP $n" <<<"$t" || true)"; done
+  for p in "Wicked Estate" "Wicked Bus" "Wicked Vault" "Wicked Garden" "Wicked Interactive" "Wicked Studio" "Wicked Crew" "Wicked Core"; do
+    id=$(tr 'A-Z ' 'a-z-' <<<"$p"); echo "failed-mark $id $(LC_ALL=C grep -aF -- "$p" <<<"$t" | LC_ALL=C grep -acF '✗' || true)"
+  done
+  LC_ALL=C grep -aoE '^npm (error|ERR!) code E[A-Z0-9_]{1,24}$' <<<"$t" | awk '{print "npm-error-code", $NF}' | LC_ALL=C sort -u | head -5 || true
+}
 crew_version() { local v; v=$(wicked-crew --version) || return 1; [[ $v =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1; echo "${BASH_REMATCH[1]}"; }
 # status <file> <id...>: `wicked-installer status` exits 1 when wicked-garden is on no host (expected on a runner
 # without Claude Code; src/index.ts runStatus sets exitCode 1 then). Record the code; judge the content:
@@ -116,7 +144,13 @@ if [ "$PART" = names ]; then
     [ ! -e "$HOME/.wicked-crew" ] || { echo "the dry run wrote ~/.wicked-crew"; exit 1; }
   }
   check 04-dry-run dry
-  live() { wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || exit 1; }
+  # names-diag.txt (published): the live install's exit code and bounded failure classes (fixed words, counts).
+  live() {
+    local rc=0
+    wicked-installer install wicked-studio wicked-crew > "$OUT/live.txt" 2>&1 || rc=$?
+    { echo "installer-exit $rc"; fail_classes "$OUT/live.txt"; } > "$OUT/names-diag.txt"
+    [ "$rc" = 0 ] || { echo "failed-check installer-exit" >> "$OUT/names-diag.txt"; exit 1; }
+  }
   check 05-live live
   after() {
     status "$OUT/status.txt" wicked-crew wicked-vault wicked-estate || exit 1
@@ -171,6 +205,7 @@ if [ "$PART" = picker ]; then
       echo "done-line $(c 'Done!')"
       echo "not-done-line $(c 'Not done:')"
       echo "pending-line $(c "can't run jobs yet")"
+      fail_classes "$OUT/picker.raw.txt"
     } > "$D"
     [ "$rc" = 0 ] || { echo "failed-check expect-exit" >> "$D"; exit 1; }
   }
