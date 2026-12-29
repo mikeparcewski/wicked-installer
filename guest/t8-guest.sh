@@ -220,7 +220,7 @@ if [ "$PART" = over-crew ]; then
   #   launcher on PATH, then the package beside crew) > codex-cache (<CODEX_HOME|~/.codex>/plugins/cache/*/wicked-garden/<semver>).
   # Every candidate needs .claude-plugin/plugin.json with a version. Records the first hit's class and whether its version is
   # EXPECT_GARDEN (fixed words; never a path or a version); fails when nothing is found or the first hit is not EXPECT_GARDEN.
-  GARDEN_CLASS=""
+  GARDEN_CLASS=""; GARDEN_PATH=""   # in memory only: GARDEN_PATH is never written to a diagnostic
   garden_resolve() {
     local tag=$1 src=$2 gp gh gc gx go crew="" out cls ver
     if [ "$src" = service ]; then gp=$(service_path); gh=$(unit_env HOME); gh=${gh:-$HOME}; gc=$(unit_env CLAUDE_CONFIG_DIR); gx=$(unit_env CODEX_HOME); go=$(unit_env WICKED_CREW_SKILLS_SOURCE)
@@ -247,12 +247,13 @@ if [ "$PART" = over-crew ]; then
       const cx=E.G_CODEX||p.join(E.G_HOME,".codex"); let mk=[]; try { mk=fs.readdirSync(p.join(cx,"plugins","cache")).sort(); } catch {}
       for (const m of mk) { const h=cacheHit(p.join(cx,"plugins","cache",m,"wicked-garden")); if(h) add("codex-cache",h.d,h.v); }
       for (const h of hits) console.log("candidate "+h.cls+" "+(h.v===want?"match":"mismatch"));
-      if (!hits.length) { console.log("first none absent"); } else { console.log("first "+hits[0].cls+" "+(hits[0].v===want?"match":"mismatch")); }
+      if (!hits.length) { console.log("first none absent"); } else { console.log("first "+hits[0].cls+" "+(hits[0].v===want?"match":"mismatch"));
+        let rp=hits[0].d; try { rp=fs.realpathSync(hits[0].d); } catch {} console.log("firstpath\t"+rp); }
     ' "$EXPECT_GARDEN" 2>/dev/null) || out="first unreadable absent"
     while IFS= read -r l; do case "$l" in candidate\ *) st "garden-$tag-${l}";; esac; done <<< "$out"
     cls=$(sed -n 's/^first \([a-z-]*\) .*/\1/p' <<< "$out"); ver=$(sed -n 's/^first [a-z-]* \([a-z]*\)$/\1/p' <<< "$out")
     st "garden-$tag-first ${cls:-none}"; st "garden-$tag-first-version ${ver:-absent}"
-    GARDEN_CLASS=${cls:-none}
+    GARDEN_CLASS=${cls:-none}; GARDEN_PATH=$(sed -n 's/^firstpath\t//p' <<< "$out")
     [ -n "$cls" ] && [ "$cls" != none ] && [ "$cls" != unreadable ] && [ "$ver" = match ] || { st "failed-check garden-$tag"; return 1; }
   }
   # prereqs <tag> <PATH value>: uv and wicked-crew resolved in <PATH>, and a Python crew's skills env can use. Crew builds that
@@ -278,21 +279,30 @@ if [ "$PART" = over-crew ]; then
     if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; fi   # recorded; Garden itself is judged by garden_resolve (crew's order)
     [ "$okall" = yes ] || { st "failed-check prereq-$tag"; return 1; }
   }
-  # skills_source_live <tag>: the source crew ACTUALLY seeded its published baseline from, read from crew's own GET /skills
-  # (crew 0.28.7 dist/api/skills.js:169-178: { manifest, current, installed, ... }; manifest.baselines[manifest.baseline]
-  # .source.kind, dist/skills/store.js:784-791, :1448; kinds as in dist/skills/runtime.js:88-100). Fixed classes:
-  # claude-plugin-cache=claude-cache, installer-copy, npm-global, codex-plugin-cache=codex-cache, checkout|plugin-dir=env.
-  # Fails unless it equals the file check's first hit (GARDEN_CLASS) and its plugin version is EXPECT_GARDEN.
+  # skills_source_live <tag>: the source crew ACTUALLY seeded its published baseline from, read from crew's own GET /skills.
+  # Contract (crew 0.28.7): GET /skills answers { manifest, revision, root, current, installed, publishing }
+  # (dist/api/skills.js:169-178); manifest.baselines[manifest.baseline] has EXACTLY plugin_version, source {kind, path},
+  # git_sha, captured_at, venv (dist/skills/store.js:794-803, written by baselineRecord :1648-1660). So the version is
+  # baselines[h].plugin_version (not inside source), and source.path is the plugin root crew used. Kinds as in
+  # dist/skills/runtime.js:88-100, mapped to fixed classes: claude-plugin-cache=claude-cache, installer-copy, npm-global,
+  # codex-plugin-cache=codex-cache, checkout|plugin-dir=env. Requires: HTTP 200; kind == the file check's first hit; the
+  # real path of source.path == the real path of that hit (compared in memory, never written); plugin_version present and
+  # == EXPECT_GARDEN. An absent field is a failure, never an inferred match.
   skills_source_live() {
-    local tag=$1 c body=$OUT/skills-$1.json out kind vm
+    local tag=$1 c body=$OUT/skills-$1.json out kind vm pa
     c=$(http_to GET /skills "$body"); st "skills-source-$tag-http $c"
-    out=$(node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const m=j.manifest||{}; const b=(m.baselines||{})[m.baseline]||{}; const s=b.source||{};
+    out=$(node -e 'const fs=require("node:fs"); const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const m=j.manifest||{};
+      const b=(m.baselines||{})[m.baseline]||{}; const s=b.source||{};
       const map={"claude-plugin-cache":"claude-cache","installer-copy":"installer-copy","npm-global":"npm-global","codex-plugin-cache":"codex-cache","checkout":"env","plugin-dir":"env"};
-      console.log((map[s.kind]||(s.kind?"other":"absent"))+" "+(s.plugin_version===process.argv[2]?"match":(s.plugin_version?"mismatch":"absent")));' "$body" "$EXPECT_GARDEN" 2>/dev/null) || out="unreadable absent"
-    kind=${out%% *}; vm=${out#* }
+      const kind=map[s.kind]||(s.kind?"other":"absent");
+      const vm=typeof b.plugin_version==="string"&&b.plugin_version?(b.plugin_version===process.argv[2]?"match":"mismatch"):"absent";
+      let pa="absent"; if (typeof s.path==="string"&&s.path&&process.argv[3]) { let r=s.path; try { r=fs.realpathSync(s.path); } catch {} pa=(r===process.argv[3])?"yes":"no"; }
+      console.log(kind+" "+vm+" "+pa);' "$body" "$EXPECT_GARDEN" "$GARDEN_PATH" 2>/dev/null) || out="unreadable absent absent"
+    read -r kind vm pa <<< "$out"
     st "skills-source-$tag-kind $kind"; st "skills-source-$tag-version $vm"
     if [ "$kind" = "$GARDEN_CLASS" ]; then st "skills-source-$tag-agrees yes"; else st "skills-source-$tag-agrees no"; fi
-    [ "$c" = 200 ] && [ "$kind" = "$GARDEN_CLASS" ] && [ "$vm" = match ] || { st "failed-check skills-source-$tag"; echo "crew's resolved skills source differs from the file check ($tag)"; return 1; }
+    st "skills-source-$tag-path-agrees $pa"
+    [ "$c" = 200 ] && [ "$kind" = "$GARDEN_CLASS" ] && [ "$pa" = yes ] && [ "$vm" = match ] || { st "failed-check skills-source-$tag"; echo "crew's resolved skills source differs from the file check ($tag)"; return 1; }
   }
   # Skills: crew launches nothing (run-evals included: base_skill_ref) without a skills root. Checked before the daemon
   # starts (garden_resolve, crew's own search order), and live after the start and after each restart (skills_live:
