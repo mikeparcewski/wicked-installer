@@ -10,6 +10,33 @@ All notable changes to wicked-installer are documented here. The format follows
 - `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, when it is in a config folder that `uninstall` checks: `--claude-home`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. It said "not installed" before. The copy is not deleted, because the installer cannot tell who put it there (#131).
 - On Windows, the advice after a failed skills step lists the arguments of the retry, and prints no line to paste, when one of them holds `%` or `!`. cmd.exe could have changed the path in such a line: `%NAME%` when that variable is set, `!NAME!` when delayed expansion is on (#96).
 
+## [0.11.10] - 2026-12-29
+
+Two repairs, and a note on a known limit in the install guide. Nothing else changes from 0.11.9.
+
+### Fixed
+
+- **Everything you choose is now in the plan, whatever the order.** If you chose a product that needs another one, and
+  also chose that other one, the second could be left out. In the custom list, Studio with Crew left out Crew. With
+  several names after `install`, it depended on their order: `wicked-crew wicked-garden` left out Garden.
+
+**If you chose several products with 0.11.9 or older:** run `npx wicked-installer@latest status` to see what is installed, then
+install what is missing, for example `npx wicked-installer@latest install wicked-crew`.
+
+- **A failed cluster step for Crew is no longer reported as success.** When wicked-core refused to set up, or did not
+  finish setting up, Crew's part of your local Kubernetes cluster, the run still ended normally. It now says that
+  Crew's part was not installed and how to try again, and never ends with "Done!". If you named the cluster with
+  `WICKED_K8S_ADMIN_CONTEXT`, the run also ends with an error (exit 1). A cluster step that is skipped (no kubectl, a
+  cluster that is not ready, a dry run) still ends normally.
+
+### Known limits
+
+- When you choose several products at once, they are installed one after another. A product can come before one it
+  needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can
+  then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure,
+  install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install
+  the rest.
+
 ## [0.11.9] - 2026-12-17
 
 Includes #125, #126, #127, #129 (addressing #128) and the cross-spawn lockfile bump #124. Published to npm `latest`.

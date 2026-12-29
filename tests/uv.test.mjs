@@ -237,3 +237,22 @@ test("#64: Python installer passes the exact argv with inherited stdio through a
   assert.equal(result.status, 0);
   assert.deepEqual(calls, [{ cmd: "/uv path/uv", args: ["python", "install", "3.12", "--default", "--preview"], options: { env, stdio: "inherit" } }]);
 });
+
+for (const present of [false, true]) {
+  test(`Studio plus Crew prepares uv and plans Crew once in either order (already on PATH: ${present})`, (t) => {
+    const sb = sandbox(t);
+    if (present) {
+      sb.fake(sb.bin, "wicked-crew");
+      sb.fake(sb.bin, "uv");
+    }
+    for (const ids of [["wicked-studio", "wicked-crew"], ["wicked-crew", "wicked-studio"]]) {
+      const result = spawnSync(process.execPath, [
+        "--require", "./tests/spawn-guard.cjs", "dist/index.js", "install", ...ids, "--offline", "--dry-run",
+      ], { env: sb.env, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, present ? /Found uv at/ : /Would install uv with/);
+      assert.equal(result.stdout.match(/dry-run: npm install -g wicked-crew\b/g)?.length, 1);
+      assert.match(result.stdout, /wicked-crew — daemon/);
+    }
+  });
+}

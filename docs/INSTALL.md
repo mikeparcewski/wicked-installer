@@ -1,6 +1,6 @@
 # Install Wicked Crew on macOS or Windows (WSL2)
 
-This guide is for wicked-installer 0.11.9 and wicked-crew 0.23.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
+This guide is for wicked-installer 0.11.10 and wicked-crew 0.23.0. It was last checked end to end against wicked-installer 0.11.4 and wicked-crew 0.20.1.
 
 Wicked Crew is provided as-is. There's no committed support, SLA or production-readiness claim.
 
@@ -313,6 +313,8 @@ This writes a LaunchAgent on macOS or a systemd user unit on Linux/WSL2. It keep
 Repositories and job history live in `~/.wicked-crew`, and Studio sign-ins live in the cluster. Both carry over an upgrade. Resetting Kubernetes in Rancher Desktop clears the sign-ins: sign in again under **Helpers**.
 
 ## Troubleshooting
+
+**Choosing several products at once.** The installer installs them one after another. A product can come before one it needs: Garden before Vault, or Crew before Garden or Estate. If one install fails, the run carries on. A product can then be left without one it needs. The run ends with an error that names what failed. To stop at the first failure, install the needed product first, in its own run: Vault before Garden, and Garden and Estate before Crew. Then install the rest.
 
 | You see | Cause | Fix |
 |---|---|---|

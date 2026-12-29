@@ -17,6 +17,8 @@ export function resolve(requestedIds: string[]): ResolveResult {
   const blocked: string[] = [];
   const refused: string[] = [];
   const seen = new Set<string>();
+  // A dependency may be explicitly requested later. Only its first visit will run.
+  const requestedSet = new Set(requestedIds);
 
   function add(id: string, isRequested: boolean, requiredBy?: string): void {
     if (seen.has(id)) return;
@@ -39,7 +41,7 @@ export function resolve(requestedIds: string[]): ResolveResult {
       if (!seen.has(reqId)) {
         const dep = getProduct(reqId);
         if (dep) {
-          add(reqId, false, id);
+          add(reqId, requestedSet.has(reqId), id);
           if (!isRequested && !added.find(p => p.id === reqId) && !retiredRefusal(dep)) {
             added.push(dep);
           }
@@ -61,7 +63,6 @@ export function resolve(requestedIds: string[]): ResolveResult {
   }
 
   // Remove from `added` anything the user explicitly requested
-  const requestedSet = new Set(requestedIds);
   const cleanAdded = added.filter(p => !requestedSet.has(p.id));
 
   return {
