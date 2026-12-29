@@ -1,3 +1,3 @@
-# name version bottle-rebuild bottle-sha256 bottle-tag os-major  (read from formulae.brew.sh and re-verified, 29 Dec 2026)
+# name version bottle-rebuild bottle-sha256 bottle-tag os-major  (read from formulae.brew.sh, 28 Dec 2026)
 # Only bash is pinned and attested; its libraries come through Homebrew's own verification and are logged.
-bash 5.3.20 0 753bdd9943047829a2f8469ed2d29fc71d0de5572df2a6d0e7b3f30be71ae937 arm64_sequoia 15
+bash 5.3.20 0 ac5b291d5571c2aaf30bd17e0df16f0a43723dad8aac2023b9c5904742fdd2da arm64_tahoe 26
