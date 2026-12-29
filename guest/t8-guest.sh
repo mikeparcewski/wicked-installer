@@ -173,10 +173,106 @@ if [ "$PART" = over-crew ]; then
   daemon_version() { local d; d=$(curl -fsS "$API/diagnostics") || return 1; jget 'j.components.crew' <<<"$d"; }
   wait_daemon() { local i; for i in $(seq 1 90); do if curl -fsS -o /dev/null "$API/diagnostics"; then return 0; fi; sleep 2; done; return 1; }
   restart() { launchctl kickstart -k "gui/$(id -u)/com.wickedagile.wicked-crew" || return 1; sleep 3; wait_daemon; }
-  snapshot() { # snapshot <tag>: each read must succeed
-    curl -fsS "$API/schedules" > "$OUT/schedules-$1.json" || return 1
-    curl -fsS "$API/testing/default-evals" > "$OUT/evals-$1.json" || return 1
-    npm ls -g --depth=0 > "$OUT/npm-global-$1.txt" 2>&1 || return 1
+  # stage-diag.txt (published, allowlisted): for steps 11-13, which sub-check failed and why, as fixed words and numbers.
+  # Never a response body or a value: HTTP codes, the response's top-level key names (from a fixed list), value classes,
+  # poll counts, exit codes, and for an error message only fixed-phrase counts plus a 12-hex SHA-256 prefix.
+  SD=$OUT/stage-diag.txt
+  st() { echo "$*" >> "$SD"; }
+  # http_to <method> <path> <body-file>: prints the HTTP status (000 when there was no answer); the body goes to the file
+  http_to() { local code; if [ "$1" = POST ]; then code=$(curl -s -o "$3" -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$API$2" 2>/dev/null) || true
+              else code=$(curl -s -o "$3" -w '%{http_code}' "$API$2" 2>/dev/null) || true; fi
+              [[ "${code:-}" =~ ^[0-9]{3}$ ]] && printf '%s' "$code" || printf 000; }
+  # keys_class <prefix> <file>: top-level JSON shape and which known keys are present (fixed words only)
+  keys_class() { node -e '
+    const fs=require("node:fs"); const p=process.argv[1], f=process.argv[2];
+    let j; try { j=JSON.parse(fs.readFileSync(f,"utf8")); } catch { console.log(p+"-shape not-json"); process.exit(0); }
+    const shape = Array.isArray(j) ? "array" : (j===null ? "null" : typeof j);
+    console.log(p+"-shape "+shape);
+    const known=["runId","schedule","schedules","runs","error","code","excluded","retryWith","id","lastRunId","lastOutcome","workflow","enabled"];
+    if (shape==="object") for (const k of known) console.log(p+"-key "+k+" "+(Object.prototype.hasOwnProperty.call(j,k)?"yes":"no"));
+    if (shape==="array") console.log(p+"-length "+Math.min(j.length,999));
+  ' "$1" "$2" >> "$SD" 2>/dev/null || st "$1-shape unreadable"; }
+  # error_class <prefix> <file>: the error message as fixed-phrase counts and a 12-hex digest, never its text
+  error_class() { node -e '
+    const fs=require("node:fs"), c=require("node:crypto"); const p=process.argv[1];
+    let m=""; try { const j=JSON.parse(fs.readFileSync(process.argv[2],"utf8")); m=typeof j.error==="string"?j.error:""; } catch {}
+    if (!m) { console.log(p+"-error none"); process.exit(0); }
+    console.log(p+"-error-sha256 "+c.createHash("sha256").update(m).digest("hex").slice(0,12));
+    console.log(p+"-error-length "+Math.min(m.length,9999));
+    const phrases={cluster:/cluster/i,kubernetes:/kubernetes|k8s/i,seat:/seat/i,container:/container|runtime|docker/i,gateway:/gateway/i,
+      "not-ready":/not ready|not available|unavailable/i,engine:/engine|wicked-core/i,estate:/estate/i,garden:/garden/i,uv:/\buv\b/i,
+      agent:/agent|claude|codex/i,workflow:/workflow/i,timeout:/time ?out|timed out/i,permission:/permission|denied|refus/i,
+      "no-such":/no such|not found|missing/i,busy:/busy|already running/i,review:/review/i};
+    for (const [k,r] of Object.entries(phrases)) console.log(p+"-error-mentions "+k+" "+(r.test(m)?"yes":"no"));
+  ' "$1" "$2" >> "$SD" 2>/dev/null || st "$1-error unreadable"; }
+  # Prerequisites crew's skills need: uv (crew's declared need, registry.json "wicked-crew" daemon needs {kind: uv};
+  # the installer provisions it, src/index.ts:67-78 + src/uv.ts:101), a supported Python (>= 3.10, as registry.json
+  # declares for Garden's scripts) and Garden. Resolved from a given PATH: the shell PATH before boot, then the PATH the
+  # service unit really carries (launchd plist EnvironmentVariables.PATH). Fixed words only; never a path or version string.
+  PLIST=$HOME/Library/LaunchAgents/com.wickedagile.wicked-crew.plist
+  service_path() { plutil -extract EnvironmentVariables.PATH raw -o - "$PLIST" 2>/dev/null; }
+  prereqs() {  # prereqs <tag> <PATH value>: uv, python >= 3.10, wicked-crew, and the Garden beside that crew, resolved in <PATH>
+    local tag=$1 P=$2 uvp py pyv crew real g gv okall=yes
+    [ -n "$P" ] && st "prereq-$tag-path present" || { st "prereq-$tag-path absent"; st "failed-check prereq-$tag-path"; return 1; }
+    uvp=$(PATH=$P command -v uv 2>/dev/null) || uvp=""
+    if [ -n "$uvp" ] && PATH=$P uv --version > /dev/null 2>&1; then st "prereq-$tag-uv yes"; else st "prereq-$tag-uv no"; okall=no; fi
+    py=$(PATH=$P command -v python3 2>/dev/null) || py=""
+    pyv=$( [ -n "$py" ] && "$py" -c 'import sys; print("ok" if sys.version_info[:2] >= (3,10) else "old")' 2>/dev/null) || pyv=""
+    case "$pyv" in ok) st "prereq-$tag-python supported" ;; old) st "prereq-$tag-python too-old"; okall=no ;; *) st "prereq-$tag-python absent"; okall=no ;; esac
+    crew=$(PATH=$P command -v wicked-crew 2>/dev/null) || crew=""
+    if [ -n "$crew" ]; then st "prereq-$tag-crew yes"; else st "prereq-$tag-crew no"; okall=no; fi
+    # Garden as crew resolves it: the wicked-garden package beside the resolved wicked-crew package (npm global layout)
+    gv=""
+    if [ -n "$crew" ]; then
+      real=$(node -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$crew" 2>/dev/null) || real=""
+      g=$(node -e 'const p=require("node:path");let d=p.dirname(process.argv[1]);while(d!==p.dirname(d)&&p.basename(d)!=="wicked-crew")d=p.dirname(d);console.log(p.join(p.dirname(d),"wicked-garden"))' "$real" 2>/dev/null) || g=""
+      gv=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$g/package.json" 2>/dev/null) || gv=""
+      [ -f "$g/.claude-plugin/plugin.json" ] || gv=""
+    fi
+    if [ -n "$gv" ] && [ "$gv" = "$EXPECT_GARDEN" ]; then st "prereq-$tag-garden-beside-crew match"; else st "prereq-$tag-garden-beside-crew ${gv:+mismatch}${gv:-absent}"; okall=no; fi
+    if PATH=$P command -v wicked-garden > /dev/null 2>&1; then st "prereq-$tag-garden-launcher yes"; else st "prereq-$tag-garden-launcher no"; fi
+    [ "$okall" = yes ] || { st "failed-check prereq-$tag"; return 1; }
+  }
+  # Skills: crew launches nothing (run-evals included: base_skill_ref) without a skills root. The supported 0.28.7 setup is
+  # Crew with its matching Garden; both are pinned (START, EXPECT_GARDEN). Checked before the daemon starts, and live on
+  # /diagnostics after the start and after each restart. Recorded in stage-diag.txt as fixed words only (never paths).
+  garden_installed() {  # garden_installed <tag>: the global wicked-garden is EXPECT_GARDEN and is a plugin root crew can load
+    local root v pj=no
+    root=$(npm root -g 2>/dev/null) || root=""
+    v=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version' "$root/wicked-garden/package.json" 2>/dev/null) || v=""
+    [ -f "$root/wicked-garden/.claude-plugin/plugin.json" ] && pj=yes
+    if [ -n "$v" ] && [ "$v" = "$EXPECT_GARDEN" ]; then st "skills-$1-garden-version match"; else st "skills-$1-garden-version ${v:+mismatch}${v:-absent}"; fi
+    st "skills-$1-garden-plugin-json $pj"
+    [ -n "$v" ] && [ "$v" = "$EXPECT_GARDEN" ] && [ "$pj" = yes ] || { st "failed-check skills-$1-garden"; return 1; }
+  }
+  skills_live() {  # skills_live <tag>: /diagnostics skills.state must become "published" (publishing is waited out, 60 s)
+    local i d state="" body=$OUT/diag-skills-$1.json
+    for i in $(seq 1 30); do
+      d=$(http_to GET /diagnostics "$body")
+      state=$(jget '(j.skills&&j.skills.state)||""' < "$body" 2>/dev/null) || state=""
+      if [ "$d" = 200 ] && [ "$state" != publishing ]; then break; fi
+      sleep 2
+    done
+    st "skills-$1-diagnostics-http $d"; st "skills-$1-polls $i"
+    case "$state" in published|publishing|fallback|blocked|config-error|disabled) st "skills-$1-state $state" ;; "") st "skills-$1-state absent" ;; *) st "skills-$1-state other" ;; esac
+    node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const s=j.skills||{};
+      console.log(process.argv[2]+"-root "+(s.root?"present":"absent"));
+      console.log(process.argv[2]+"-base-skill "+(s.baseSkill?"present":"absent"));
+      for (const k of [...new Set((s.findings||[]).map(f=>String(f&&f.kind||"")))].filter(k=>/^skills\.[a-z][a-z.-]{0,40}$/.test(k)).sort()) console.log(process.argv[2]+"-finding "+k);' \
+      "$body" "skills-$1" >> "$SD" 2>/dev/null || st "skills-$1-shape unreadable"
+    [ "$d" = 200 ] && [ "$state" = published ] || { st "failed-check skills-$1"; echo "crew skills not published ($1)"; return 1; }
+  }
+  # outcome_class <value>: crew 0.28.7's lastOutcome values (launching launched refused completed failed cancelled skipped),
+  # empty, or other
+  outcome_class() { case "$1" in launching|launched|refused|completed|failed|cancelled|skipped) printf '%s' "$1" ;; "") printf empty ;; *) printf other ;; esac; }
+  snapshot() { # snapshot <tag>: each read must succeed (HTTP 200); the codes and shapes go to stage-diag.txt
+    local c rc=0
+    c=$(http_to GET /schedules "$OUT/schedules-$1.json"); st "snapshot-$1-schedules-http $c"; keys_class "snapshot-$1-schedules" "$OUT/schedules-$1.json"
+    [ "$c" = 200 ] || { st "failed-check snapshot-$1-schedules"; return 1; }
+    c=$(http_to GET /testing/default-evals "$OUT/evals-$1.json"); st "snapshot-$1-evals-http $c"; keys_class "snapshot-$1-evals" "$OUT/evals-$1.json"
+    [ "$c" = 200 ] || { st "failed-check snapshot-$1-evals"; return 1; }
+    npm ls -g --depth=0 > "$OUT/npm-global-$1.txt" 2>&1 || rc=$?
+    st "snapshot-$1-npm-ls-exit $rc"; [ "$rc" = 0 ] || { st "failed-check snapshot-$1-npm-ls"; return 1; }
   }
   # service-diag.txt (published): which s1 sub-step failed and why, as fixed words and counts only (no paths, no text).
   s1() {
@@ -185,13 +281,18 @@ if [ "$PART" = over-crew ]; then
     : > "$D"
     sd() { echo "$*" >> "$D"; }
     if launchctl print "gui/$(id -u)" > /dev/null 2>&1; then sd "launchctl-gui-domain yes"; else sd "launchctl-gui-domain no"; fi
-    npm install -g "wicked-crew@$START" > "$OUT/npm-crew.txt" 2>&1 || rc=$?
+    : > "$SD"; st "stage 10"
+    # The supported, fully provisioned 0.28.7 setup: installed the way users had it, by the released installer 0.11.9
+    # (crew, its Garden, Estate and uv; seatless, no agent credentials). 02-served pinned crew to START.
+    npx -y wicked-installer@0.11.9 install wicked-crew > "$OUT/npm-crew.txt" 2>&1 || rc=$?
     cat "$OUT/npm-crew.txt"
-    sd "npm-exit $rc"
+    sd "npm-exit $rc"; fail_classes "$OUT/npm-crew.txt" | sed 's/^/provision-/' >> "$SD"
     LC_ALL=C grep -aoE '^npm (error|ERR!) code E[A-Z0-9_]{1,24}$' "$OUT/npm-crew.txt" | awk '{print "npm-error-code", $NF}' | LC_ALL=C sort -u | head -5 >> "$D" || true
     [ "$rc" = 0 ] || { sd "failed-substep npm-install"; exit 1; }
     v=$(crew_version) || v=""
     if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "crew-version match"; else sd "crew-version mismatch"; sd "failed-substep crew-version"; exit 1; fi
+    garden_installed before-start || { sd "failed-substep skills-before-start"; exit 1; }
+    prereqs pre-boot "$PATH" || { sd "failed-substep prereq-pre-boot"; exit 1; }
     rc=0; wicked-crew serve --install-service > "$OUT/service.txt" 2>&1 || rc=$?
     sd "service-install-exit $rc"
     for p in "installed|login service installed" "refused-npx-cache|runs from the npx cache" "refused-credential|serve options carry a credential" \
@@ -203,6 +304,7 @@ if [ "$PART" = over-crew ]; then
       echo "service-class ${p%%|*} $(LC_ALL=C grep -acF -- "${p#*|}" "$OUT/service.txt" || true)"
     done | awk '{k=$1" "$2; c[k]+=$3} END {for (k in c) print k, c[k]}' | LC_ALL=C sort >> "$D"
     [ "$rc" = 0 ] || { sd "failed-substep service-install"; exit 1; }
+    prereqs service "$(service_path)" || { sd "failed-substep prereq-service"; exit 1; }
     for i in $(seq 1 90); do
       code=$(curl -s -o /dev/null -w '%{http_code}' "$API/diagnostics" 2>/dev/null) || code=${code:-000}
       [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
@@ -222,48 +324,87 @@ if [ "$PART" = over-crew ]; then
     case "$v" in "") sd "daemon-version-shape empty" ;; undefined|null) sd "daemon-version-shape undefined" ;;
       *) if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then sd "daemon-version-shape semver"; else sd "daemon-version-shape other"; fi ;; esac
     if [ -n "$v" ] && [ "$v" = "$START" ]; then sd "daemon-version match"; else sd "daemon-version mismatch"; sd "failed-substep daemon-version"; echo "daemon reports a version other than $START"; exit 1; fi
+    skills_live after-start || { sd "failed-substep skills-after-start"; exit 1; }
   }
   check 10-crew-and-service s1
   s2() {
-    local resp run outcome="" i sch
-    resp=$(curl -fsS -X POST -H 'content-type: application/json' -d '{}' "$API/schedules/run-evals/run") || exit 1
-    printf '%s\n' "$resp" > "$OUT/run.json"
-    run=$(jget 'j.runId' <<<"$resp") || exit 1
-    [ -n "$run" ] && [ "$run" != undefined ] || { echo "no runId"; exit 1; }
+    local run outcome="" i c rc present match last=empty polls=0
+    local -A pc=()
+    st "stage 11"
+    # POST must answer 200 with a runId (assertions unchanged; only their reasons are now recorded)
+    local t0 t1; t0=$(date +%s)
+    c=$(http_to POST /schedules/run-evals/run "$OUT/run.json")   # crew runs the evals in-process before it answers
+    t1=$(date +%s); st "s11-post-http $c"; st "s11-post-seconds $(( t1 - t0 ))"; keys_class s11-post "$OUT/run.json"
+    if [ "$c" != 200 ]; then error_class s11-post "$OUT/run.json"; st "failed-check s11-post-http"; echo "run-evals POST answered $c"; exit 1; fi
+    run=$(jget 'j.runId' < "$OUT/run.json") || run=""
+    case "$run" in ""|undefined|null) st "s11-runid absent"; st "failed-check s11-runid"; echo "no runId"; exit 1 ;; esac
+    if [[ "$run" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then st "s11-runid present"; else st "s11-runid other-shape"; fi
     echo "$run" > "$OUT/runid.txt"
     for i in $(seq 1 120); do   # up to 20 minutes
-      sch=$(curl -fsS "$API/schedules") || exit 1
-      outcome=$(jget "(j.schedules??j).find(x=>x.id===\"run-evals\")?.lastRunId===\"$run\" ? ((j.schedules??j).find(x=>x.id===\"run-evals\").lastOutcome??\"\") : \"\"" <<<"$sch") || exit 1
+      polls=$i
+      c=$(http_to GET /schedules "$OUT/schedules-poll.json"); pc[$c]=$(( ${pc[$c]:-0} + 1 ))
+      if [ "$c" != 200 ]; then st "s11-poll-last-http $c"; st "failed-check s11-poll-http"; break; fi
+      present=$(jget '((j.schedules??j).find?.(x=>x.id==="run-evals"))?"yes":"no"' < "$OUT/schedules-poll.json") || present=unreadable
+      match=$(jget "((j.schedules??j).find?.(x=>x.id===\"run-evals\"))?.lastRunId===\"$run\"?\"yes\":\"no\"" < "$OUT/schedules-poll.json") || match=unreadable
+      outcome=$(jget "(j.schedules??j).find(x=>x.id===\"run-evals\")?.lastRunId===\"$run\" ? ((j.schedules??j).find(x=>x.id===\"run-evals\").lastOutcome??\"\") : \"\"" < "$OUT/schedules-poll.json") || outcome=""
+      last=$(outcome_class "$outcome")
       [ "$outcome" = completed ] && break
-      case "$outcome" in failed|cancelled) echo "run-evals ended $outcome"; exit 1;; esac
+      case "$outcome" in failed|cancelled) break ;; esac
       sleep 10
     done
-    [ "$outcome" = completed ] || { echo "run-evals not completed (last: $outcome)"; exit 1; }
-    wicked-crew status --run "$run" > "$OUT/status-run-before.txt" 2>&1 || exit 1
+    for c in "${!pc[@]}"; do echo "s11-poll-http-$c ${pc[$c]}"; done | LC_ALL=C sort >> "$SD"
+    st "s11-polls $polls"; st "s11-schedule-present ${present:-none}"; st "s11-lastrunid-match ${match:-none}"; st "s11-outcome-class $last"
+    keys_class s11-schedules "$OUT/schedules-poll.json"
+    grep -q '^failed-check s11-poll-http' "$SD" && { echo "schedules poll answered non-200"; exit 1; }
+    [ "$outcome" = completed ] || { st "failed-check s11-outcome"; echo "run-evals not completed (last: $last)"; exit 1; }
+    rc=0; wicked-crew status --run "$run" > "$OUT/status-run-before.txt" 2>&1 || rc=$?
+    st "s11-status-run-exit $rc"; [ "$rc" = 0 ] || { st "failed-check s11-status-run"; exit 1; }
     snapshot before || exit 1
-    local count; count=$(jget '(j.runs??j).length' < "$OUT/evals-before.json") || exit 1
-    [ "$count" -ge 1 ] || { echo "no eval record"; exit 1; }
+    local count; count=$(jget '(j.runs??j).length' < "$OUT/evals-before.json") || count=""
+    case "$count" in ""|undefined) st "s11-eval-history unreadable" ;; 0) st "s11-eval-history-empty yes" ;; *) st "s11-eval-history-empty no" ;; esac
+    [ -n "$count" ] && [ "$count" != undefined ] && [ "$count" -ge 1 ] || { st "failed-check s11-eval-records"; echo "no eval record"; exit 1; }
+    st "stage 11 passed"
   }
   check 11-seatless-run-evals-completed s2
   s3() {
-    npm install -g "$IN/wicked-installer-0.11.10.tgz" || exit 1
-    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1 || exit 1
-    [ "$(crew_version)" = "$EXPECT_CREW" ] || exit 1
-    restart || { echo "service restart failed"; exit 1; }
-    [ "$(daemon_version)" = "$EXPECT_CREW" ] || { echo "daemon after restart reports $(daemon_version)"; exit 1; }
+    local rc=0 v
+    st "stage 12"
+    npm install -g "$IN/wicked-installer-0.11.10.tgz" || rc=$?
+    st "s12-installer-npm-exit $rc"; [ "$rc" = 0 ] || { st "failed-check s12-installer-npm"; exit 1; }
+    rc=0; wicked-installer install wicked-studio wicked-crew > "$OUT/0111x.txt" 2>&1 || rc=$?
+    { st "s12-install-exit $rc"; fail_classes "$OUT/0111x.txt" | sed 's/^/s12-/' >> "$SD"; }
+    [ "$rc" = 0 ] || { st "failed-check s12-install"; exit 1; }
+    [ "$(crew_version)" = "$EXPECT_CREW" ] || { st "failed-check s12-crew-version"; exit 1; }
+    restart || { st "failed-check s12-restart"; echo "service restart failed"; exit 1; }
+    [ "$(daemon_version)" = "$EXPECT_CREW" ] || { st "failed-check s12-daemon-version"; echo "daemon after restart reports another version"; exit 1; }
+    prereqs service-after-upgrade-restart "$(service_path)" || exit 1
+    skills_live after-upgrade-restart || exit 1
+    # the final dependencies the installer leaves, and the Garden launchd's crew resolves (published skills above)
+    garden_installed after-upgrade || exit 1
+    v=$(wicked-installer --version 2>/dev/null | tr -d '[:space:]v') || v=""
+    if [ "$v" = 0.11.10 ]; then st "s12-installer-version match"; else st "s12-installer-version mismatch"; st "failed-check s12-installer-version"; exit 1; fi
     snapshot after || exit 1
-    cmp "$OUT/evals-before.json" "$OUT/evals-after.json" || { echo "eval history changed"; exit 1; }
-    grep -qF "$(cat "$OUT/runid.txt")" "$OUT/schedules-after.json" || { echo "run id gone from schedules"; exit 1; }
-    wicked-crew status --run "$(cat "$OUT/runid.txt")" > "$OUT/status-run-after.txt" 2>&1 || exit 1
+    cmp -s "$OUT/evals-before.json" "$OUT/evals-after.json" || { st "failed-check s12-eval-history"; echo "eval history changed"; exit 1; }
+    grep -qF "$(cat "$OUT/runid.txt")" "$OUT/schedules-after.json" || { st "failed-check s12-runid-kept"; echo "run id gone from schedules"; exit 1; }
+    rc=0; wicked-crew status --run "$(cat "$OUT/runid.txt")" > "$OUT/status-run-after.txt" 2>&1 || rc=$?
+    st "s12-status-run-exit $rc"; [ "$rc" = 0 ] || { st "failed-check s12-status-run"; exit 1; }
+    st "stage 12 passed"
   }
   check 12-update-keeps-history s3
   s4() {
-    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x-again.txt" 2>&1 || exit 1
-    restart || exit 1
+    local rc=0
+    st "stage 13"
+    wicked-installer install wicked-studio wicked-crew > "$OUT/0111x-again.txt" 2>&1 || rc=$?
+    { st "s13-install-exit $rc"; fail_classes "$OUT/0111x-again.txt" | sed 's/^/s13-/' >> "$SD"; }
+    [ "$rc" = 0 ] || { st "failed-check s13-install"; exit 1; }
+    restart || { st "failed-check s13-restart"; exit 1; }
+    prereqs service-after-second-restart "$(service_path)" || exit 1
+    skills_live after-second-restart || exit 1
     snapshot again || exit 1
-    cmp "$OUT/npm-global-after.txt" "$OUT/npm-global-again.txt" || { echo "global packages changed"; exit 1; }
-    cmp "$OUT/evals-after.json" "$OUT/evals-again.json" || { echo "eval history changed"; exit 1; }
-    [ "$(daemon_version)" = "$EXPECT_CREW" ] || exit 1
+    cmp -s "$OUT/npm-global-after.txt" "$OUT/npm-global-again.txt" || { st "failed-check s13-global-packages"; echo "global packages changed"; exit 1; }
+    cmp -s "$OUT/evals-after.json" "$OUT/evals-again.json" || { st "failed-check s13-eval-history"; echo "eval history changed"; exit 1; }
+    [ "$(daemon_version)" = "$EXPECT_CREW" ] || { st "failed-check s13-daemon-version"; exit 1; }
+    st "stage 13 passed"
   }
   check 13-second-run-changes-nothing s4
 fi
