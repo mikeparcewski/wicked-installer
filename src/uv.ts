@@ -103,7 +103,7 @@ export async function ensureUv(opts: EnsureUvOptions): Promise<UvResult> {
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
   const located = (found: NonNullable<ReturnType<typeof findUv>>): string =>
-    `uv at ${found.path}${found.onPath ? " (on PATH)" : ` (not on PATH; ${pathFix(dirname(found.path), platform)})`}`;
+    `uv at ${found.path}${found.onPath ? " (on PATH)" : ` (not on PATH; ${pathFix(dirname(found.path), platform, { env, home: opts.home, binary: "uv" })})`}`;
   const found = findUv(opts);
   if (found) return { ok: true, action: "present", path: found.path, message: `Found ${located(found)}.` };
   const command = uvInstallCommand(platform, env);
@@ -122,7 +122,7 @@ export async function ensureUv(opts: EnsureUvOptions): Promise<UvResult> {
       const profileEdited = !env.UV_NO_MODIFY_PATH && !env.INSTALLER_NO_MODIFY_PATH && !env.UV_UNMANAGED_INSTALL;
       const where = installed.onPath ? "(on PATH)"
         : profileEdited ? "(astral's installer added its folder to your shell's PATH: open a new terminal to use it there)"
-        : `(not on PATH: ${pathFix(dirname(installed.path), platform)})`;
+        : `(not on PATH: ${pathFix(dirname(installed.path), platform, { env, home: opts.home, binary: "uv" })})`;
       return { ok: true, action: "installed", path: installed.path, message: `Installed uv at ${installed.path} ${where}.` };
     }
   } catch {

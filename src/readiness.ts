@@ -21,8 +21,9 @@ import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { prepareClaudeSpawn, probeOnPath } from "./claude-plugin.js";
 import type { Capability, CapabilityNeed, Product } from "./types.js";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { findInstalledBinary, pathFix } from "./release-binary.js";
+import { detectInstallMode, npmGlobalPrefix, pathGuidance } from "./path-guidance.js";
 import { applePlaceholder, gitTools, type GitToolNeed } from "./git-tools.js";
 import { findUv, uvInstallCommand, UV_PYTHON } from "./uv.js";
 import { checkKubernetes, defaultSpawn as kubeDefaultSpawn, type Spawn as KubeSpawn } from "./kubernetes.js";
@@ -232,8 +233,22 @@ function checkBin(need: Extract<CapabilityNeed, { bin: string }>, ctx: Ctx): Nee
     // installer's MCP entries and garden's launcher use that absolute path, so it runs; a shell does not find it.
     // Not for crew: its daemon runs `wicked-estate` by name on its own PATH (ctx.env), never through an MCP entry.
     const off = ctx.crew ? undefined : findInstalledBinary(need.bin, { env: ctx.env, platform: ctx.platform, home: homeOfCtx(ctx) });
+    if (off && off.source === "~/.local/bin") {
+      // Release asset layout: the shell-specific line (and, on macOS, the quarantine note). Nothing is written.
+      const guide = pathGuidance({ binary: need.bin, mode: "asset", binDir: dirname(off.path), env: ctx.env, home: homeOfCtx(ctx), platform: ctx.platform });
+      return { need: label, met: true, detail: `installed at ${off.path} (not on PATH: MCP entries use this path). ${guide.join("\n")}` };
+    }
     if (off && off.source !== "PATH") {
-      return { need: label, met: true, detail: `installed at ${off.path} (not on PATH: MCP entries use this path; to run it from a shell, ${pathFix(dirname(off.path), ctx.platform)})` };
+      return { need: label, met: true, detail: `installed at ${off.path} (not on PATH: MCP entries use this path; to run it from a shell, ${pathFix(dirname(off.path), ctx.platform, { env: ctx.env, home: homeOfCtx(ctx), binary: need.bin })})` };
+    }
+    if (!off && !ctx.crew && ctx.platform !== "win32") {
+      // npm global install whose bin dir is off PATH: the MCP entries cannot find it by name, so it is not met.
+      const prefix = npmGlobalPrefix(ctx.env, ctx.platform, !ctx.probeOnly);
+      const loc = prefix ? detectInstallMode(need.bin, { home: homeOfCtx(ctx), npmPrefix: prefix, platform: ctx.platform }) : undefined;
+      if (loc && loc.mode === "npm") {
+        const guide = pathGuidance({ binary: need.bin, mode: "npm", binDir: loc.binDir, env: ctx.env, home: homeOfCtx(ctx), platform: ctx.platform });
+        return { need: label, met: false, detail: `installed by npm at ${join(loc.binDir, need.bin)}, which is not on PATH`, remedy: guide.length > 0 ? guide.join("\n") : install };
+      }
     }
   }
   if (!need.npx) return { need: label, met: false, detail: "not on PATH", remedy: install };
@@ -343,8 +358,8 @@ function checkPython(need: Extract<CapabilityNeed, { kind: "python" }>, ctx: Ctx
       : `install uv (${uvInstallCommand(ctx.platform, ctx.env)}), open a new terminal, then run \`uv python install ${UV_PYTHON} --default --preview\``;
   } else if (!uv.onPath) {
     remedy = need.launcher
-      ? `uv is installed at ${uv.path} but not on PATH; ${pathFix(dirname(uv.path), ctx.platform)}. Garden's launcher then runs scripts with a uv-managed Python`
-      : `run \`${pyInstall}\`, then ${pathFix(dirname(uv.path), ctx.platform)}`;
+      ? `uv is installed at ${uv.path} but not on PATH; ${pathFix(dirname(uv.path), ctx.platform, { env: ctx.env, home: homeOfCtx(ctx), binary: "uv" })}. Garden's launcher then runs scripts with a uv-managed Python`
+      : `run \`${pyInstall}\`, then ${pathFix(dirname(uv.path), ctx.platform, { env: ctx.env, home: homeOfCtx(ctx), binary: "uv" })}`;
   } else {
     remedy = `run \`${pyInstall}\` (it puts python3 in uv's bin directory, ~/.local/bin by default, which must come before /usr/bin on PATH)`;
   }
@@ -422,7 +437,7 @@ function checkNeed(need: CapabilityNeed, ctx: Ctx): NeedResult {
       }
       return { need: "uv", met: true, detail: `uv ${version} at ${found.path} lists sync --no-dev --frozen. At first start Crew uses uv to prepare Garden's Python packages and downloads any missing ones. This check does not run that sync or check the login service.` };
     }
-    if (found) return { need: "uv", met: false, detail: `installed at ${found.path}, which is not on PATH, so crew's \`uv sync\` cannot find it`, remedy: pathFix(dirname(found.path), ctx.platform) };
+    if (found) return { need: "uv", met: false, detail: `installed at ${found.path}, which is not on PATH, so crew's \`uv sync\` cannot find it`, remedy: pathFix(dirname(found.path), ctx.platform, { env: ctx.env, home: homeOfCtx(ctx), binary: "uv" }) };
     return { need: "uv", met: false, detail: "not installed; wicked-crew needs uv to build each job's skills environment", remedy: uvInstallCommand(ctx.platform, ctx.env) };
   }
   if (need.kind === "crew-garden") {

@@ -523,7 +523,14 @@ test("opencode (#117): the person's keys on an entry are kept: same command conv
     assert.equal(readFileSync(file, "utf8"), original, "a converged entry is not rewritten");
     assert.equal(adds(sb).length, 0);
 
-    const moved = up("--arg", "/tmp/acme/dist/server2.js");
+    // this entry was written by the person, not the installer: without --force it is collision-skipped, untouched.
+    const kept = up("--arg", "/tmp/acme/dist/server2.js");
+    assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+    assert.equal(one(kept).result, "skipped", kept.stdout);
+    assert.match(one(kept).detail, /collision-skipped: .*not written by wicked-installer/);
+    assert.equal(readFileSync(file, "utf8"), original, "an entry the installer did not write is left byte-identical");
+
+    const moved = up("--arg", "/tmp/acme/dist/server2.js", "--force");
     assert.equal(moved.status, 0, moved.stdout + moved.stderr);
     assert.equal(one(moved).result, "updated", moved.stdout);
     const after = JSON.parse(readFileSync(file, "utf8")).mcp[KEY];
@@ -549,8 +556,9 @@ test("opencode (#117, xreview r1): the in-place update keeps the config's 0600 m
     const file = join(ocHome, "opencode.jsonc");
     writeFileSync(file, JSON.stringify({ mcp: { [KEY]: { type: "local", command: ["node", "/old.js"], enabled: false, environment: { ACME_TOKEN: "kept-test-value" } } } })); // ggignore: a made-up test value
     chmodSync(file, 0o600);
-    const up = () => one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--json"));
-    const moved = up();
+    const up = (...extra) => one(sb.run("upsert", KEY, "--command", "node", "--arg", SERVER, "--cli", "opencode", "--opencode-home", ocHome, "--json", ...extra));
+    // the fixture entry is the person's, so the in-place update is the consented --force path.
+    const moved = up("--force");
     assert.equal(moved.result, "updated", moved.detail);
     assert.match(moved.detail, /disabled .*left disabled/);
     assert.equal(statSync(file).mode & 0o777, 0o600, "a 0600 config holding env secrets stays 0600");

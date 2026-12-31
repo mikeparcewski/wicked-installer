@@ -2166,7 +2166,7 @@ function codexMcpHome(a: McpArgs): string {
  * by the same conservative scanner as the command repair, multi-line values included. An entry it cannot place with
  * certainty (an inline table, dotted keys, a repeated table) is `refuse`: the caller drops nothing and hands it back.
  */
-function keepCodexEntry(home: string, name: string, dryRun: boolean, ownsArgs: boolean): { kept?: string; note?: string; refuse?: string } {
+function keepCodexEntry(home: string, name: string, dryRun: boolean, ownsArgs: boolean, preservePlain = false): { kept?: string; note?: string; refuse?: string } {
   const file = join(home, "config.toml");
   let text: string;
   try {
@@ -2179,13 +2179,13 @@ function keepCodexEntry(home: string, name: string, dryRun: boolean, ownsArgs: b
   if (table === "none") return {};
   if (!table.entry) return { refuse: `${name} in ${file} cannot be read with certainty (${"ambiguous" in table ? table.ambiguous : "unknown form"}), so a copy of its settings cannot be kept first` };
   const mine = (k: string) => k === "command" || (ownsArgs && k === "args");
-  if (!table.entry.subtables && table.entry.keys.every(mine)) return {};
+  if (!preservePlain && !table.entry.subtables && table.entry.keys.every(mine)) return {};
   if (dryRun) return { note: `would keep a copy of ${name}'s settings in wicked-installer/kept-skills/ first` };
   const kept = keepCopy(home, `${name}.mcp-entry.toml`, `MCP server ${name} from ${file}`, table.entry.text);
   return { kept, note: `a copy of its settings this installer did not write was kept at ${kept}` };
 }
 
-function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "matches" | "drifted" } | { state: "error"; detail: string } {
+function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "matches" | "drifted"; cur?: { command: unknown; args: unknown[] } } | { state: "error"; detail: string } {
   const r = mcpSpawn("codex", ["mcp", "get", a.key, "--json"], env);
   if (r.error) return { state: "error", detail: r.error };
   if (r.status !== 0) {
@@ -2202,8 +2202,79 @@ function codexMcpRead(a: McpArgs, env: NodeJS.ProcessEnv): { state: "absent" | "
   const args = Array.isArray(t.args) ? t.args : [];
   // wicked-installer#117: only command and args are asked for; env and every other setting are the person's, never drift.
   const same = t.type === "stdio" && t.command === a.command && JSON.stringify(args) === JSON.stringify(a.args);
-  return { state: same ? "matches" : "drifted" };
+  return { state: same ? "matches" : "drifted", cur: t.type === "stdio" && typeof t.command === "string"
+    && (t.args == null || Array.isArray(t.args)) && args.every((x) => typeof x === "string")
+    ? { command: t.command, args } : undefined };
 }
+
+// Ownership of a verb server = the v1 marker's `mcp-server:<key>` record (unchanged shape). What the verb
+// last wrote is kept beside it in <home>/wicked-installer/codex-mcp.json ({version: 1, servers: {<key>: {command,
+// args}}}), so an entry the person changed after the install is theirs again. A record from before this file existed
+// (marker only) has no structured record of the original arguments. Do not infer consent from it.
+function codexMcpRecordFile(home: string): string {
+  return join(home, "wicked-installer", "codex-mcp.json");
+}
+
+function codexMcpOwned(home: string, key: string): boolean {
+  try {
+    const body = JSON.parse(readFileSync(join(home, "wicked-installer", "codex-install.json"), "utf8")) as { products?: unknown };
+    if (!Array.isArray(body.products)) return false;
+    const rows = body.products.filter((p) => p?.id === `mcp-server:${key}`);
+    return rows.length === 1 && rows[0].success === true && rows[0].skipped === false;
+  } catch {
+    return false;
+  }
+}
+
+function codexMcpWrote(home: string, key: string): { command: unknown; args: unknown } | undefined {
+  try {
+    const body = JSON.parse(readFileSync(codexMcpRecordFile(home), "utf8")) as { version?: unknown; servers?: Record<string, { command: unknown; args: unknown }> };
+    if (body.version !== 1 || Array.isArray(body.servers)) return undefined;
+    const rec = body.servers && typeof body.servers === "object" ? body.servers[key] : undefined;
+    return rec && typeof rec === "object" ? rec : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** "owned" (ours, as we wrote it), "modified" (ours, changed by the person since), or "unowned" (never ours). */
+function codexMcpOwnership(home: string, key: string, cur: { command: unknown; args: unknown[] } | undefined): "owned" | "modified" | "unowned" {
+  if (!codexMcpOwned(home, key)) return "unowned";
+  const wrote = codexMcpWrote(home, key);
+  if (wrote === undefined) return "unowned";
+  if (!cur || cur.command !== wrote.command || JSON.stringify(cur.args) !== JSON.stringify(wrote.args)) return "modified";
+  // Extra settings belong to the person. A read-only preview never makes a kept copy.
+  const preview = keepCodexEntry(home, key, true, true);
+  if (preview.note) return "modified";
+  return "owned";
+}
+
+/** Record (value) or drop (undefined) what the verb wrote for `key`. Returns a warning, or undefined. */
+function recordCodexMcpWrite(home: string, key: string, value: { command: string; args: string[] } | undefined): string | undefined {
+  const file = codexMcpRecordFile(home);
+  let body: { version: number; servers: Record<string, unknown> } = { version: 1, servers: {} };
+  try {
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; servers?: unknown };
+      if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !parsed.servers || typeof parsed.servers !== "object" || Array.isArray(parsed.servers)) {
+        return `the record ${file} is not readable; left as it is`;
+      }
+      body = { version: 1, servers: parsed.servers as Record<string, unknown> };
+    } else if (value === undefined) return undefined;
+    if (value) body.servers[key] = value;
+    else delete body.servers[key];
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.wicked-tmp-${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (err) {
+    return `could not update ${file} (${err instanceof Error ? err.message : String(err)})`;
+  }
+  return undefined;
+}
+
+const codexNotOurs = (key: string, own: "modified" | "unowned"): string =>
+  own === "unowned" ? `the codex MCP server ${key} was not written by wicked-installer` : `the codex MCP server ${key} was changed since wicked-installer wrote it`;
 
 /**
  * Record the action in the v1 codex marker without changing its shape (§10.1): one product entry
@@ -2260,18 +2331,37 @@ function codexMcpEntry(a: McpArgs): McpEntry {
     return e;
   };
   if (a.sub === "remove") {
-    if (st.state === "absent") return entry("skipped", `absent: no codex MCP server named ${a.key}`);
-    const keep = keepCodexEntry(home, a.key, a.dryRun, true);
+    if (st.state === "absent") {
+      const absent = entry("skipped", `absent: no codex MCP server named ${a.key}`);
+      if (a.dryRun || !codexMcpOwned(home, a.key)) return absent;
+      const warning = recordCodexMcpWrite(home, a.key, undefined);
+      if (warning) absent.detail += `; ${warning}`;
+      return withMarker(absent, undefined);
+    }
+    // an entry that cannot be read with certainty is handed back for manual
+    // removal whoever owns it. This check is read-only (a dry-run preview): no copy is made and nothing is written.
+    const certain = keepCodexEntry(home, a.key, true, true, true);
+    if (certain.refuse) return entry("manual", `${certain.refuse}; remove it by hand`);
+    // a server the person registered, or changed after the install, is never removed without --force.
+    const ownRm = a.force ? "owned" : codexMcpOwnership(home, a.key, st.cur);
+    if (ownRm !== "owned") return entry("skipped", `${codexNotOurs(a.key, ownRm)}; not removed (use --force to remove it)`);
+    const keep = keepCodexEntry(home, a.key, a.dryRun, true, a.force);
     if (keep.refuse) return entry("manual", `${keep.refuse}; remove it by hand`);
     const and = keep.note ? `; ${keep.note}` : "";
     if (a.dryRun) return entry("planned", `would run: codex mcp remove ${a.key}${and}`);
     const r = mcpSpawn("codex", ["mcp", "remove", a.key], env);
     if (r.error || r.status !== 0) return entry("failed", `codex mcp remove ${a.key} failed: ${r.error ?? r.out.trim().slice(0, 300)}${and}`);
-    return withMarker(entry("removed", `codex mcp remove ${a.key}${and}`), undefined);
+    const rmWarn = recordCodexMcpWrite(home, a.key, undefined);
+    return withMarker(entry("removed", `codex mcp remove ${a.key}${and}${rmWarn ? `; ${rmWarn}` : ""}`), undefined);
   }
   if (st.state === "matches") return entry("converged", "already registered with this command and args");
+  // a different entry the person registered, or changed after the install, is replaced only with --force.
+  if (st.state === "drifted" && !a.force) {
+    const own = codexMcpOwnership(home, a.key, st.cur);
+    if (own !== "owned") return entry("skipped", `collision-skipped: ${codexNotOurs(a.key, own)}; use --force to replace it (${rendered} replaces the entry whole)`);
+  }
   // `codex mcp add` rewrites the whole entry: a drifted entry's settings of the person's are copied aside first.
-  const keep = st.state === "drifted" ? keepCodexEntry(home, a.key, a.dryRun, true) : {};
+  const keep = st.state === "drifted" ? keepCodexEntry(home, a.key, a.dryRun, true, true) : {};
   if (keep.refuse) return entry("manual", `${keep.refuse}; update it by hand (${rendered} replaces the entry whole)`);
   const and = keep.note ? `; ${keep.note}` : "";
   if (a.dryRun) return entry("planned", `would be ${st.state === "absent" ? "written" : "updated"}: ${st.state === "drifted" ? `codex mcp remove ${a.key}; ` : ""}${rendered}${and}`);
@@ -2283,7 +2373,8 @@ function codexMcpEntry(a: McpArgs): McpEntry {
   const add = mcpSpawn("codex", addArgs, env);
   if (add.error || add.status !== 0) return entry("failed", `${rendered} failed: ${add.error ?? add.out.trim().slice(0, 300)}${and}`);
   const result: McpResult = st.state === "absent" ? "written" : "updated";
-  return withMarker(entry(result, `${rendered}${and}`), `mcp upsert ${a.key}: ${rendered} (${new Date().toISOString()})`);
+  const wroteWarn = recordCodexMcpWrite(home, a.key, { command: a.command ?? "", args: a.args });
+  return withMarker(entry(result, `${rendered}${and}${wroteWarn ? `; ${wroteWarn}` : ""}`), `mcp upsert ${a.key}: ${rendered} (${new Date().toISOString()})`);
 }
 
 function runMcp(argv: string[]): number {
@@ -2414,7 +2505,12 @@ function runUninstall(options: Options): number {
         // A server handed back (`manual`) is still registered: the uninstall is incomplete, and its record stays.
         if (result.result === "failed" || result.result === "manual") throw new Error(result.detail);
         if (result.result === "removed") report.removed.push(result.detail);
-        else report.notes.push(result.detail);
+        else if (result.result === "skipped" && !result.detail.startsWith("absent:")) {
+          // a REGISTERED server this uninstall did not remove keeps its record and its entry, and the
+          // uninstall is incomplete (non-zero), with the way to finish, as Claude reports unproven records.
+          const key = id.slice("mcp-server:".length);
+          throw new Error(`${result.detail}. Its record and the entry are kept. To finish: check the entry, then run \`wicked-installer mcp remove ${key} --cli codex --codex-home ${JSON.stringify(home)} --force\` (keeps a copy first) or delete it by hand, then run the uninstall again for this Codex home`);
+        } else report.notes.push(result.detail);
       } else {
         const product = registry.products.find((p) => p.id === id);
         if (product?.type === "mcp-binary") {

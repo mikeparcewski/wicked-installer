@@ -76,6 +76,7 @@ Prepare the computer that will run the jobs. For Windows, use Ubuntu under WSL2 
 | Codex CLI (`codex`) | current on the service host | The second helper for review. Current Crew uses this host CLI for Codex sign-in. Complete browser callbacks where they can reach the service host. |
 | whisper.cpp | optional for voice input (beta) | Install `whisper-cli` on the service host. On macOS, use `brew install whisper-cpp`. For Ubuntu, use a package or build of whisper.cpp. Check that `whisper-cli --version` reports 1.8.0 or newer. Set `WICKED_CREW_WHISPER_BIN` for a custom path. Studio asks before downloading the speech model. |
 | bubblewrap (`bwrap`) | Linux/WSL2 only | not needed on the main path; only for the local fallback on Windows (see [Troubleshooting](#fallbacks-when-the-containers-wont-work)) |
+| Docker buildx (`docker buildx version`) | when Crew builds its images with Docker | Rancher Desktop (dockerd), Docker Desktop and OrbStack include it. Other Docker installs may need it added. See [Docker image builder (buildx)](#docker-image-builder-buildx). |
 
 Use approved Claude and OpenAI accounts for the walkthrough. Sign the helpers in from Studio. The GitHub login is for delivery. Skip that step if you won’t open GitHub pull requests. Check [other helpers and account requirements](architecture.md#sign-in-to-the-right-thing) if your team uses different tools.
 
@@ -90,7 +91,7 @@ If `node --version` already reports a version suitable for the features you plan
 ```bash
 brew install node@22
 NODE_BIN="$(brew --prefix node@22)/bin"
-grep -qsF "export PATH=\"$NODE_BIN:\$PATH\"" ~/.zprofile || echo "export PATH=\"$NODE_BIN:\$PATH\"" >> ~/.zprofile
+for f in ~/.zprofile ~/.zshrc; do grep -qsxF "export PATH=\"$NODE_BIN:\$PATH\"" "$f" || printf '\n%s\n' "export PATH=\"$NODE_BIN:\$PATH\"" >> "$f"; done
 export PATH="$NODE_BIN:$PATH"
 ```
 
@@ -100,7 +101,7 @@ Now check the selected version and install the remaining tools.
 node --version
 brew install python@3.12 uv git gh
 PY312="$(brew --prefix python@3.12)/libexec/bin"
-grep -qsF "export PATH=\"$PY312:\$PATH\"" ~/.zprofile || echo "export PATH=\"$PY312:\$PATH\"" >> ~/.zprofile
+for f in ~/.zprofile ~/.zshrc; do grep -qsxF "export PATH=\"$PY312:\$PATH\"" "$f" || printf '\n%s\n' "export PATH=\"$PY312:\$PATH\"" >> "$f"; done
 export PATH="$PY312:$PATH"
 python3 --version
 npm install -g @anthropic-ai/claude-code @openai/codex
@@ -110,7 +111,7 @@ gh auth login
 ```
 
 - `python3 --version` must show Python 3.10 through 3.15 (Homebrew's 3.12). Homebrew puts only `python3.12` in its main `bin` directory (its `python3` is in `python@3.12/libexec/bin`), and macOS's own `python3` is older, so the `PY312` lines put Homebrew's `python3` first on your PATH, now and in new Terminal windows. Running the lines again doesn't add the line twice.
-- `~/.zprofile` is read by zsh, macOS's default shell, when it starts as a login shell, which is how Terminal opens new windows. A terminal app that starts a non-login zsh reads only `~/.zshrc`. If `python3 --version` prints the old version there, add the same `export PATH=…` line to `~/.zshrc`.
+- Each `for f in ~/.zprofile ~/.zshrc` line adds one `export PATH=…` line to both files, which puts the folder first on your PATH. `~/.zprofile` is read by zsh, macOS's default shell, when it starts as a login shell, which is how Terminal opens new windows. It runs after macOS's `path_helper`, which puts the system folders first, so a folder added there stays ahead of an older copy in a system folder. A terminal app that starts a non-login zsh reads only `~/.zshrc`, so the same line goes there too. Neither file is read by a non-interactive `zsh -c`.
 - Put your own name and email in the two `git config` lines. Delivered jobs commit with them. Skip them only if Git already has the correct name and email for both the author and the committer in the account and environment where Crew runs.
 - `gh auth login` signs GitHub CLI in to your account. Follow its prompts and choose to log in with a web browser.
 
@@ -155,15 +156,19 @@ One node should show `Ready`, and the second command should print `4096`.
 ### 4. Run the installer
 
 ```bash
-grep -qsF 'export PATH="$HOME/.local/bin:$PATH"' ~/.zprofile || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
-export PATH="$HOME/.local/bin:$(npm prefix -g)/bin:$PATH"
+NPM_BIN="$(npm prefix -g)/bin"
+for f in ~/.zprofile ~/.zshrc; do
+  grep -qsxF "export PATH=\"$NPM_BIN:\$PATH\"" "$f" || printf '\n%s\n' "export PATH=\"$NPM_BIN:\$PATH\"" >> "$f"
+  grep -qsxF 'export PATH="$HOME/.local/bin:$PATH"' "$f" || printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> "$f"
+done
+export PATH="$HOME/.local/bin:$NPM_BIN:$PATH"
 npx -y wicked-installer@latest install wicked-crew wicked-interactive
 wicked-crew version
 ```
 
 In a new terminal, confirm `wicked-crew version` finds the same installation. If your global npm directory is missing from that shell’s `PATH`, repeat the export after selecting Node and add the directory to your shell setup before installing a login service.
 
-The prebuilt `wicked-estate` and `wicked-estate-mcp` normally go in `~/.local/bin`. Check the paths reported for them and for uv. If the installer used Cargo, also check `~/.cargo/bin`. Confirm the local Kubernetes line says ready. If the installer reports pending requirements, follow the [readiness instructions](cli.md#read-the-result) before starting a job. If it asks you to confirm a cluster, check that the named context is on this computer.
+The installer puts the prebuilt `wicked-estate` and `wicked-estate-mcp` in `~/.local/bin`. An npm install of Estate puts them in npm's global bin folder (`$(npm prefix -g)/bin`). The installer never edits your shell files. If the folder that holds them, or uv, is not on your `PATH`, it prints the line for your shell (zsh, bash or fish) that puts that folder first, then a check to run in a new terminal: `command -v wicked-estate && wicked-estate --version` should print the full path of `wicked-estate` in the folder you added, then its version line. For uv the check is `command -v uv && uv --version`. Each line adds the `export PATH=…` line on a new line of its own, once, so running it again changes nothing. In step 4, the npm line is added before the `~/.local/bin` line, so new shells put `~/.local/bin` first, the same order as the `export` for this shell. Check the paths reported for them and for uv. If the installer used Cargo, also check `~/.cargo/bin`. Confirm the local Kubernetes line says ready. If the installer reports pending requirements, follow the [readiness instructions](cli.md#read-the-result) before starting a job. If it asks you to confirm a cluster, check that the named context is on this computer.
 
 ### 5. Start the daemon and sign in
 
@@ -274,7 +279,7 @@ One node should show `Ready`, and the second command should print `4096`.
 
 ### 6. Install and start
 
-A prebuilt Estate install normally uses `~/.local/bin`. Ubuntu's own `~/.profile` can add that directory to `PATH` at login. The export below adds it to this shell. If the installer reports a Cargo build, also check `~/.cargo/bin`. Read the readiness report before continuing. `wicked-crew serve` stays in this window.
+A prebuilt Estate install normally uses `~/.local/bin`. Ubuntu's own `~/.profile` can add that directory to `PATH` at login. The export below adds it to this shell. If a folder is still off `PATH`, the installer prints a bash line that adds it first in `~/.bashrc` and in the login file bash reads (`~/.bash_profile` if you have one, else `~/.profile`), plus a `command -v` check. If the installer reports a Cargo build, also check `~/.cargo/bin`. Read the readiness report before continuing. `wicked-crew serve` stays in this window.
 
 ```bash
 export PATH="$HOME/.local/bin:$(npm prefix -g)/bin:$PATH"
@@ -493,6 +498,8 @@ For a service that requires sign-in, use your authorized client for diagnostics.
 | Installer says the kubelet "sets no pod process limit of 4096 or less" | `pod-max-pids` isn't set | Set it (macOS step 3, Windows step 4), restart Rancher Desktop, check the limit prints `4096`, then run the installer again |
 | Installer says Kubernetes isn't ready, or jobs say "Kubernetes isn't running" | Rancher Desktop isn't running, or Kubernetes is off | Start it, enable Kubernetes, and check `kubectl --context rancher-desktop get nodes` shows `Ready`. On Windows, run that in Ubuntu. Still failing: see the fallbacks below. |
 | Installer warns that Rancher Desktop runs the containerd engine | Container Engine is set to containerd | Preferences → Container Engine → dockerd (moby), then run the installer again |
+| Installer says the Docker CLI chosen by wicked-core has no working buildx plugin, the buildx check timed out, or DOCKER_BUILDKIT disables BuildKit | Docker would build crew's launcher image with its legacy builder, which leaves the launcher empty | Install buildx and check it as in [Docker image builder (buildx)](#docker-image-builder-buildx), then run the installer again |
+| Install succeeded, but no worker ever starts, including after you added buildx later | wicked-core is reusing a launcher image that was built without buildx | [Check the launcher](#docker-image-builder-buildx) and remove that one image by its exact tag |
 | Jobs refused because an agent "did not arm" or a container couldn't start | Most often the cluster is short of memory, or the engine is containerd. The message names the cause. | Follow the message. For memory, give Rancher Desktop 8 GB or more; for the engine, use dockerd (moby). Restart it, then retry. |
 | Windows: every verify gate denied | `WICKED_FLOOR_RUNNER=container` isn't set, or the checks container can't start | Run `source ~/.bashrc`, check `echo $WICKED_FLOOR_RUNNER` prints `container` and `command -v docker` finds docker, then restart the daemon. The gate's checks report says which it was. |
 | Windows reports a bad unit file setting for the service | An old generated service file can cause this error. | Stop the daemon, follow [Upgrading](#upgrading) steps 1–3, then run `wicked-crew serve --uninstall-service` and `wicked-crew serve --install-service`. Check the result before relying on automatic startup. |
@@ -502,6 +509,53 @@ For a service that requires sign-in, use your authorized client for diagnostics.
 | `npm` refuses wicked-crew, or a syntax error at start | Node older than 22.12 | Choose a compatible Node in the shell that starts Crew. See [macOS prerequisites](#1-install-the-prerequisites) or [WSL2 prerequisites](#2-install-the-prerequisites), then check `node --version` and `wicked-crew version` |
 | Delivery fails at the commit step | git has no name or email | `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`, then retry the deliver step |
 | Delivery fails with a 403 when pushing | `gh` is signed in to a different GitHub account | Run `gh auth status` and sign in to an account with access. Set `export GH_ACCOUNT="your-github-login"` in the shell you use to start Crew. Close remote access before restarting the daemon or reinstalling the service. Keep the original service account, sign-in policy, database, state paths and startup flags. Verify the signed-in account with `/api/v1/whoami` before reopening access. |
+
+### Docker image builder (buildx)
+
+Crew's container workers start through a small launcher image. wicked-core builds it the first time it needs it. With Docker, that build needs BuildKit, which comes from the buildx plugin. Without buildx, Docker falls back to its legacy builder. The build reports success, but the launcher inside the image is empty and no worker can start. Before the installer installs crew's part of the cluster, it checks the Docker CLI that wicked-core will use.
+
+**Install buildx** for the Docker you use:
+
+| How Docker is installed | buildx |
+|---|---|
+| Rancher Desktop (dockerd), Docker Desktop, OrbStack | Included. If `docker buildx version` fails, update or reinstall the app. |
+| Docker Engine from Docker's apt repository | `sudo apt-get install docker-buildx-plugin` |
+| Ubuntu's or Debian's `docker.io` package | `sudo apt-get install docker-buildx`. Install it explicitly: it may not come with `docker.io`, and never comes with `--no-install-recommends`. |
+| Homebrew's `docker` (for example with Colima) | `brew install docker-buildx`, then add `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]` to `~/.docker/config.json` (`/usr/local/lib/docker/cli-plugins` on Intel Macs). |
+
+Then check in the shell that starts Crew:
+
+```bash
+docker buildx version
+echo "${DOCKER_BUILDKIT-unset}"
+```
+
+The first command must print a buildx version. The second must not print `0` or `false`. If it does, remove that `DOCKER_BUILDKIT` setting from your shell profile, then reinstall the service from that shell (see [Keeping it running](#keeping-it-running)).
+
+**Find the launcher image.** wicked-core reuses the image it built, so installing buildx later does not repair an image that was built without it. Ask wicked-core for the exact name:
+
+```bash
+wicked-core seat-image status
+```
+
+The `runtime:` line names the container CLI wicked-core uses. The `floor:` line names the launcher image, for example `floor: wicked-floor:3f9a1c present`. Use the tag your output shows in the commands below. If the `runtime:` line names a different docker, such as `~/.rd/bin/docker`, use that path instead of `docker`.
+
+**Check the launcher.** The image carries its own busybox, so you can read the launcher without starting a worker:
+
+```bash
+docker run --rm --entrypoint /busybox wicked-floor:3f9a1c wc -c /launch
+docker run --rm --entrypoint /busybox wicked-floor:3f9a1c tail -n 1 /launch
+```
+
+A healthy launcher is a couple of kilobytes, so the first command prints a number well above 0. The second prints `exec "$@"`. If the first prints `0 /launch`, or the second prints anything else, the image was built without BuildKit.
+
+**Remove only that image**, by its exact tag:
+
+```bash
+docker image rm wicked-floor:3f9a1c
+```
+
+Do not remove images by label, and do not run `docker image prune` or `docker system prune` for this. Those can delete images other work depends on. If Docker says a container is using the image, stop running jobs and the Crew daemon, then try again without `--force`. With buildx working, the next install or job builds the launcher again. Check it again with the two commands above.
 
 ### Fallbacks when the containers won't work
 

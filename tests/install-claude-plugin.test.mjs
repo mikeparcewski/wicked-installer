@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -134,6 +134,25 @@ function plantBareCopy(cfg) {
 // ---------------------------------------------------------------------------
 // 1. The script itself
 // ---------------------------------------------------------------------------
+
+test("each compiled installer runs with just the three shared modules from INTERFACE.md §15", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wicked-standalone-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const host of ["claude", "codex", "opencode", "pi", "antigravity"]) {
+    const dir = join(home, host);
+    mkdirSync(join(dir, "dist"), { recursive: true });
+    const entry = "dist/install-" + host + ".js";
+    for (const file of ["package.json", "registry.json", entry, "dist/types.js", "dist/release-binary.js", "dist/kept-skills.js"]) {
+      copyFileSync(join(ROOT, file), join(dir, file));
+    }
+    const run = spawnSync(process.execPath, [entry, "wicked-vault", "--dry-run", "--skip-binaries", "--json"], {
+      cwd: dir, encoding: "utf8", timeout: 15_000,
+      env: { HOME: dir, USERPROFILE: dir, PATH: dirname(process.execPath) },
+    });
+    assert.equal(run.status, 0, host + ": " + run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout).reports.map(r => r.productId), ["wicked-vault"], host);
+  }
+});
 
 test("install-claude.js imports nothing from src/ but the dependency-free ./types.js, ./release-binary.js and ./kept-skills.js (INTERFACE.md §15 self-contained)", () => {
   const src = readFileSync(join(ROOT, "src", "install-claude.ts"), "utf8");
@@ -350,7 +369,7 @@ async function dispatch(sb, productIds, flags, { claude = true, env: extra = {},
   const logs = [];
   const origLog = console.log;
   console.log = (...a) => logs.push(a.join(" "));
-  for (const k of ["WICKED_CLAUDE_BIN", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_FAIL", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete process.env[k];
+  for (const k of ["npm_config_prefix", "NPM_CONFIG_PREFIX", "WICKED_CLAUDE_BIN", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_FAIL", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete process.env[k];
   Object.assign(process.env, {
     PATH: `${sb.bin}:/usr/bin:/bin`,
     HOME: sb.home,
@@ -385,7 +404,7 @@ test("dispatch: the Claude script gets the products WITHOUT garden; garden is re
   try {
     const { code, out } = await dispatch(sb, ["wicked-vault", "wicked-garden"], {});
     assert.equal(code, 0, out);
-    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault"], "vault acquired by the script once; garden's install.mjs never run");
+    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault", "npm prefix -g --offline --logs-max=0"], "vault acquired by the script once; the only other call reads the local npm prefix; garden's install.mjs never run");
     assert.deepEqual(stubCalls(sb), [
       [sb.cfg, "--version"],
       [sb.cfg, "plugin marketplace add https://raw.githubusercontent.com/mikeparcewski/wicked-garden/main/.claude-plugin/release-marketplace.json"],
@@ -1124,7 +1143,7 @@ test("dispatch: without a Claude target the Claude-specific preflight does not r
     const logs = [];
     const origLog = console.log;
     console.log = (...a) => logs.push(a.join(" "));
-    for (const k of ["WICKED_CLAUDE_BIN", "CLAUDE_STUB_FAIL", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete process.env[k];
+    for (const k of ["npm_config_prefix", "NPM_CONFIG_PREFIX", "WICKED_CLAUDE_BIN", "CLAUDE_STUB_FAIL", "CODEX_HOME", "GEMINI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete process.env[k];
     Object.assign(process.env, { PATH: `${sb.bin}:/usr/bin:/bin`, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: "", FAKE_NPM_LOG: sb.npmLog, WICKED_SOURCE_ROOT: sb.srcRoot });
     let out;
     try {

@@ -129,7 +129,8 @@ test("ensureUv reports an off-PATH executable and the platform PATH fix", async 
   assert.equal(result.action, "present");
   assert.equal(result.path, path);
   assert.match(result.message, /not on PATH/);
-  assert.ok(result.message.includes(pathFix(dirname(path))));
+  assert.ok(result.message.includes(pathFix(dirname(path), process.platform, { env: sb.env, home: sb.home, binary: "uv" })));
+  assert.match(result.message, /put it first on PATH/);
 });
 
 test("ensureUv dry-run plans the command without running or asking, even offline", async (t) => {
@@ -182,7 +183,7 @@ for (const interactive of [false, true]) {
     // astral's installer edits the shell profile itself: the message says open a new terminal,
     // not "add it to PATH" (seen live: it wrote .zshrc and .profile).
     assert.match(result.message, /open a new terminal/);
-    assert.ok(!result.message.includes(pathFix(dirname(path))));
+    assert.ok(!result.message.includes(pathFix(dirname(path), process.platform, { env: sb.env, home: sb.home, binary: "uv" })));
     assert.ok(logs.some((line) => line.includes(command)));
   });
 }

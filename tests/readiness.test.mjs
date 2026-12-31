@@ -371,9 +371,10 @@ test("N2: python3 3.9 + uv installed off PATH (~/.local/bin): the remedy is the 
     const skills = pyNeed(rows, "skill-scripts");
     assert.equal(skills.met, false);
     assert.match(skills.detail, /no interpreter at or above 3\.10 \(python3: Python 3\.9\.6\)/);
-    assert.match(skills.remedy, /uv is installed at .*\.local\/bin\/uv but not on PATH; add it to PATH: echo 'export PATH=".*\.local\/bin:\$PATH"' >> ~\/\.zprofile/);
+    assert.match(skills.remedy, /uv is installed at .*\.local\/bin\/uv but not on PATH; put it first on PATH \(run once, the line for your shell; [^)]*\): zsh: for f in "\$\{ZDOTDIR:-\$HOME\}\/\.zprofile" "\$\{ZDOTDIR:-\$HOME\}\/\.zshrc"; do grep -qsxF 'export PATH="\$HOME\/\.local\/bin:\$PATH"' "\$f" \|\| printf '\\n%s\\n' /);
+    assert.match(skills.remedy, /check: command -v uv && uv --version/);
     const hooks = pyNeed(rows, "plugin-scripts");
-    assert.match(hooks.remedy, /^run `.*\.local\/bin\/uv python install 3\.12 --default --preview`, then add it to PATH/);
+    assert.match(hooks.remedy, /^run `.*\.local\/bin\/uv python install 3\.12 --default --preview`, then put it first on PATH/);
     for (const n of [skills, hooks]) assert.doesNotMatch(n.remedy, /^install Python/);
   } finally {
     sb.cleanup();

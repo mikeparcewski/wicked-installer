@@ -222,9 +222,20 @@ test("first-run P11: the CLI prompt has no 'legacy direct install' jargon", () =
   assert.match(ui, /select none to skip per-agent setup/);
 });
 
-test("first-run C8: the PATH fix on macOS writes to ~/.zprofile (zsh never reads ~/.profile)", () => {
-  assert.match(pathFix("/x/.local/bin", "darwin"), /~\/\.zprofile/);
-  assert.match(pathFix("/x/.local/bin", "linux"), /~\/\.profile/);
+test("first-run C8: the PATH fix prepends through the user's own startup files for the user's shell", () => {
+  // $SHELL names the shell: just that line. zsh: ~/.zprofile (login, after path_helper) and ~/.zshrc (interactive).
+  const zsh = pathFix("/x/.local/bin", "darwin", { env: { SHELL: "/bin/zsh" }, home: "/nonexistent-home", binary: "uv" });
+  assert.match(zsh, /^put it first on PATH \(zsh; /);
+  assert.ok(zsh.includes(`for f in "\${ZDOTDIR:-$HOME}/.zprofile" "\${ZDOTDIR:-$HOME}/.zshrc"; do grep -qsxF 'export PATH="/x/.local/bin:$PATH"' "$f" || printf '\\n%s\\n' 'export PATH="/x/.local/bin:$PATH"' >> "$f"; done`), zsh);
+  assert.match(zsh, /then open a new terminal and check: command -v uv && uv --version \(expected: \/x\/\.local\/bin\/uv, then the uv version line\)$/);
+  // bash: ~/.bashrc plus the login file it reads (~/.profile when none exists).
+  const bash = pathFix("/x/.local/bin", "linux", { env: { SHELL: "/bin/bash" }, home: "/nonexistent-home" });
+  assert.ok(bash.includes("for f in ~/.bashrc ~/.profile; do"), bash);
+  assert.ok(pathFix("/x/.local/bin", "darwin", { env: { SHELL: "/usr/local/bin/fish" }, home: "/h" }).includes('fish_add_path --prepend --move "/x/.local/bin"  # fish 3.2 or later'));
+  // No usable $SHELL: the line for each of zsh, bash and fish, as the estate guidance does.
+  const any = pathFix("/x/.local/bin", "darwin", { env: {}, home: "/nonexistent-home" });
+  assert.match(any, /^put it first on PATH \(run once, the line for your shell; [^)]*\): zsh: for f in .* \| bash: for f in ~\/\.bashrc ~\/\.profile; do .* \| fish: fish_add_path --prepend --move "\/x\/\.local\/bin"  # fish 3\.2 or later, then open a new terminal$/);
+  assert.doesNotMatch(zsh + bash + any, /notariz|finder|browser|\|\| echo/i);
 });
 
 // --- C5: status before install ------------------------------------------------------------
@@ -298,7 +309,7 @@ test("crew readiness judges uv and estate on crew's PATH: uv only in UV_INSTALL_
   const row = preflight([byId["wicked-crew"]], { env, platform: "linux", probeOnly: true }).find((r) => r.capability === "daemon");
   const uv = row.needs.find((n) => n.need === "uv");
   assert.equal(uv.met, false);
-  assert.equal(uv.remedy, pathFix(uvDir, "linux"));
+  assert.equal(uv.remedy, pathFix(uvDir, "linux", { env, home: sb.home, binary: "uv" }));
   assert.equal(row.needs.find((n) => n.need === "backend wicked-estate").met, true);
 });
 
@@ -318,7 +329,7 @@ test("ensureUv: when astral is told not to edit the profile, the message gives t
   const env = { ...sb.env, UV_NO_MODIFY_PATH: "1" };
   const r = await ensureUv({ needed: true, dryRun: false, offline: false, env, platform: "linux", home: sb.home, run: () => { sb.exe(local, "uv"); return { status: 0 }; } });
   assert.equal(r.action, "installed");
-  assert.ok(r.message.includes(pathFix(local, "linux")), r.message);
+  assert.ok(r.message.includes(pathFix(local, "linux", { env, home: sb.home, binary: "uv" })), r.message);
   assert.doesNotMatch(r.message, /open a new terminal to use it there/);
 });
 

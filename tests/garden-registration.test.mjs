@@ -64,7 +64,7 @@ function run(sb, args, { configDir, claude = "seam", env: extra = {} } = {}) {
   if (configDir !== undefined) env.CLAUDE_CONFIG_DIR = configDir;
   if (claude === "seam") env.WICKED_CLAUDE_BIN = STUB;
   // --offline: the post-install readiness check makes no `npm view` lookup through the fake npm,
-  // so the npm log below records acquisitions only (readiness has its own tests).
+  // but it can read the local npm prefix when the optional Estate backend is missing.
   return spawnSync(process.execPath, [CLI, ...args, "--offline"], { encoding: "utf8", env, timeout: 120_000 });
 }
 
@@ -98,7 +98,7 @@ test("install wicked-garden registers the plugin in the active CLAUDE_CONFIG_DIR
 
     // The required dependency still installs (through the fake npm — network-free) and garden's own
     // install.mjs is NOT run: the bare copy is only the no-Claude fallback.
-    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault"]);
+    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault", "npm prefix -g --offline --logs-max=0"]);
   } finally {
     cleanup(sb);
   }
@@ -275,7 +275,7 @@ test("without any Claude Code the installer falls back to the bare copy and says
   try {
     const r = run(sb, ["install", "wicked-garden"], { configDir: cfg, claude: false });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault", "npx wicked-garden install"]);
+    assert.deepEqual(lines(sb.npmLog), ["npm install -g wicked-vault", "npx wicked-garden install", "npm prefix -g --offline --logs-max=0"]);
     assert.ok(!existsSync(sb.stubLog), "no claude calls when it is absent");
     assert.match(r.stdout, /Claude Code CLI not detected on PATH; falling back to npx wicked-garden install/);
     assert.match(r.stdout, new RegExp(`copied to ${escapeRe(join(sb.home, ".claude", "plugins", "wicked-garden"))} via npx wicked-garden install; not registered — Claude Code not detected`));

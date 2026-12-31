@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface ReleaseSpec {
@@ -183,12 +183,170 @@ export function dirOnPath(dir: string, env: NodeJS.ProcessEnv = process.env): bo
   return pathDirs(env).some((d) => norm(d) === target);
 }
 
-/** The one-line PATH fix for this platform. */
-export function pathFix(dir: string, platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32"
-    ? `add ${dir} to your user PATH (System Properties → Environment Variables), then open a new terminal`
-    // macOS's login shell is zsh, which never reads ~/.profile: the line must go to ~/.zprofile there.
-    : `add it to PATH: echo 'export PATH="${dir}:$PATH"' >> ${platform === "darwin" ? "~/.zprofile" : "~/.profile"} (or your shell's rc file), then open a new terminal`;
+// Keep shell guidance in the builtins-only module shared by the standalone installers.
+export type InstallMode = "npm" | "asset";
+export type ShellKind = "zsh" | "bash" | "fish";
+export const SHELLS: readonly ShellKind[] = ["zsh", "bash", "fish"];
+
+/** The user's shell from $SHELL, when it is one we have a line for. */
+export function detectShell(env: NodeJS.ProcessEnv = process.env): ShellKind | undefined {
+  const name = env.SHELL ? basename(env.SHELL) : "";
+  return (SHELLS as readonly string[]).includes(name) ? (name as ShellKind) : undefined;
+}
+
+/** Is `dir` on this PATH? Compared by resolved path when both exist. */
+export function onPath(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const norm = (d: string): string => {
+    try {
+      return realpathSync(d);
+    } catch {
+      return d.replace(/[\\/]+$/, "");
+    }
+  };
+  const target = norm(dir);
+  return (env.PATH ?? "").split(delimiter).filter((d) => d.length > 0).some((d) => norm(d) === target);
+}
+
+/**
+ * The login file bash actually reads: the first of ~/.bash_profile, ~/.bash_login, ~/.profile that
+ * exists. With none, ~/.profile: bash reads it at login, and creating ~/.bash_profile instead would
+ * hide a ~/.profile the system or the user adds later.
+ */
+export function bashLoginFile(home: string): string {
+  for (const f of [".bash_profile", ".bash_login", ".profile"]) {
+    if (existsSync(join(home, f))) return f;
+  }
+  return ".profile";
+}
+
+/** Escape for the inside of a double-quoted string in POSIX sh (backslash, ", $ and backtick). */
+function dq(s: string): string {
+  return s.replace(/[\\"$`]/g, (c) => `\\${c}`);
+}
+
+/** Escape for the inside of a double-quoted string in fish (backslash, " and $; a backtick is literal there). */
+function dqFish(s: string): string {
+  return s.replace(/[\\"$]/g, (c) => `\\${c}`);
+}
+
+/** `dir` as a double-quoted shell word body, written with $HOME when it is under the home dir. */
+function dirWord(dir: string, home: string, esc: (s: string) => string = dq): string {
+  const h = home.replace(/[\\/]+$/, "");
+  if (h.length > 0 && (dir === h || dir.startsWith(h + sep))) return `$HOME${esc(dir.slice(h.length))}`;
+  return esc(dir);
+}
+
+/** Wrap in single quotes for POSIX sh. */
+function sq(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The exact line to run in `shell` to put `dir` FIRST on PATH in new login and interactive shells,
+ * through the user's own startup files (user level, nothing system-wide). Each file gets the
+ * prepend line once: the guard (grep -x) matches only a whole line, so a line glued onto other
+ * text does not count. The append starts with a newline (printf '\n%s\n'), so a file whose last
+ * line has no final newline (a .bashrc ending in `fi`) is never glued onto. The line itself always
+ * prepends, so it wins even after something earlier in startup reordered PATH.
+ *  - zsh: ~/.zprofile (login shells; it runs after /etc/zprofile, where macOS's path_helper
+ *    rebuilds PATH with the system dirs first) and ~/.zshrc (interactive shells, login or not).
+ *  - bash: ~/.bashrc (interactive non-login) and the login file bash reads (bashLoginFile; on
+ *    macOS it runs after /etc/profile's path_helper).
+ *  - fish: fish_add_path --prepend --move (fish 3.2 or later; fish's universal fish_user_paths,
+ *    put before PATH).
+ * Non-interactive `zsh -c` / `bash -c` read none of these files and keep the inherited PATH.
+ */
+export function shellPathLine(shell: ShellKind, dir: string, home: string = homedir()): string {
+  if (shell === "fish") return `fish_add_path --prepend --move "${dirWord(dir, home, dqFish)}"  # fish 3.2 or later`;
+  const word = dirWord(dir, home);
+  const exportLine = sq(`export PATH="${word}:$PATH"`);
+  const files = shell === "zsh"
+    ? `"\${ZDOTDIR:-$HOME}/.zprofile" "\${ZDOTDIR:-$HOME}/.zshrc"`
+    : `~/.bashrc ~/${bashLoginFile(home)}`;
+  return `for f in ${files}; do grep -qsxF ${exportLine} "$f" || printf '\\n%s\\n' ${exportLine} >> "$f"; done`;
+}
+
+/** macOS only, release asset layout only: what a quarantine mark on a hand-placed file does. */
+export function quarantineNote(binDir: string, binary: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform !== "darwin") return undefined;
+  const p = join(binDir, binary);
+  return `macOS: a file copied into ${binDir} by hand from a downloaded archive can carry the com.apple.quarantine mark, and Gatekeeper then refuses to run it. ` +
+    `The installer's own fetch adds no mark. To check: xattr -p com.apple.quarantine ${sq(p)} (an error means no mark)`;
+}
+
+export interface GuidanceInput {
+  binary: string;
+  mode: InstallMode;
+  binDir: string;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  platform?: NodeJS.Platform;
+  /** Override $SHELL detection. */
+  shell?: ShellKind;
+  /** The installed version, for the expected output of the verification command. */
+  version?: string;
+}
+
+/** The command that checks the binary resolves in a new shell (the same in zsh, bash and fish). */
+export function verifyCommand(binary: string): string {
+  return `command -v ${binary} && ${binary} --version`;
+}
+
+/** What verifyCommand prints when the line worked: the binary's path, then its version line. */
+export function verifyExpected(binary: string, binDir: string, version?: string): string {
+  if (!version) return `${join(binDir, binary)}, then the ${binary} version line`;
+  return `${join(binDir, binary)}, then ${binary} ${version.replace(/^v/, "")}`;
+}
+
+/**
+ * The PATH guidance for an installed binary: [] when its dir is already on PATH. Otherwise one
+ * line saying where it is, then the line for the user's shell (all three when $SHELL is none of
+ * them), the verification command and its expected output, then, for the asset layout on macOS
+ * only, the quarantine note. Writes nothing.
+ */
+export function pathGuidance(input: GuidanceInput): string[] {
+  const env = input.env ?? process.env;
+  const home = input.home ?? homedir();
+  const platform = input.platform ?? process.platform;
+  if (onPath(input.binDir, env)) return [];
+  if (platform === "win32") {
+    return [`${input.binDir} is not on PATH: add it to your user PATH (System Properties → Environment Variables), then open a new terminal`];
+  }
+  const where = input.mode === "npm"
+    ? `npm installed ${input.binary} in its global bin dir ${input.binDir}, which is not on PATH in this shell.`
+    : `${input.binary} is in ${input.binDir} (the release archive layout), which is not on PATH in this shell.`;
+  const shell = input.shell ?? detectShell(env);
+  const shells = shell ? [shell] : [...SHELLS];
+  const lines = [`${where} To put it first on PATH in new shells, run this once (it adds one line to your own startup files), then open a new terminal:`];
+  for (const s of shells) lines.push(`  ${s}: ${shellPathLine(s, input.binDir, home)}`);
+  lines.push(`  verify in a new terminal: ${verifyCommand(input.binary)}`);
+  lines.push(`  expected output: ${verifyExpected(input.binary, input.binDir, input.version)}`);
+  if (input.mode === "asset") {
+    const note = quarantineNote(input.binDir, input.binary, platform);
+    if (note) lines.push(note);
+  }
+  return lines;
+}
+
+/**
+ * The one-line PATH fix for an off-PATH dir (uv, a cargo build): the same prepend line as
+ * pathGuidance for the user's shell ($SHELL; when it is none of zsh, bash or fish, the line for
+ * each of them), plus the check to run and what it prints. Nothing is written: the user runs the line.
+ */
+export function pathFix(
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  opts: { env?: NodeJS.ProcessEnv; home?: string; binary?: string } = {},
+): string {
+  if (platform === "win32") return `add ${dir} to your user PATH (System Properties → Environment Variables), then open a new terminal`;
+  const env = opts.env ?? process.env;
+  const home = opts.home ?? homedir();
+  const shell = detectShell(env);
+  const check = opts.binary ? ` and check: ${verifyCommand(opts.binary)} (expected: ${verifyExpected(opts.binary, dir)})` : "";
+  const how = shell
+    ? `(${shell}; run once, it adds one line to your own startup files): ${shellPathLine(shell, dir, home)}`
+    : `(run once, the line for your shell; it adds one line to your own startup files): ${SHELLS.map((s) => `${s}: ${shellPathLine(s, dir, home)}`).join(" | ")}`;
+  return `put it first on PATH ${how}, then open a new terminal${check}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -611,9 +769,13 @@ export function acquireFromRelease(
   if (outcome.status === "installed" || outcome.status === "current") {
     spec.binaries.forEach((b, i) => { if (outcome.paths[i]) acquiredNow.set(b, outcome.paths[i]); });
   }
-  const pathNote = (): string[] => dirOnPath(binDir, env)
-    ? []
-    : [`${binDir} is not on PATH: the MCP entries use the absolute path, but to run ${spec.binaries[0]} from a shell, ${pathFix(binDir)}`];
+  // Release asset layout (~/.local/bin): shell-specific line, and the quarantine note on macOS.
+  // Nothing is written to any shell file; nothing is printed when the dir is already on PATH.
+  const pathNote = (): string[] => {
+    const tag = outcome.status === "installed" || outcome.status === "current" ? outcome.tag : undefined;
+    const lines = pathGuidance({ binary: spec.binaries[0], mode: "asset", binDir, env, home: ctx.home, version: tag });
+    return lines.length === 0 ? [] : [`the MCP entries use the absolute path. ${lines[0]}`, ...lines.slice(1)];
+  };
   switch (outcome.status) {
     case "installed":
       return {
@@ -638,7 +800,9 @@ export function acquireFromRelease(
       throw new Error(
         `${productId}: ${outcome.status === "failed" ? outcome.message : "unexpected release outcome"}. ` +
         `Fix: check the network and re-run \`npx wicked-installer install ${productId}\`; ` +
-        `or download it from https://github.com/${spec.githubRepo}/releases and put ${spec.binaries.join(" + ")} in ${binDir}`,
+        `or download it from https://github.com/${spec.githubRepo}/releases and put ${spec.binaries.join(" + ")} in ${binDir}` +
+        // Direct file use is the one path where a quarantine mark can arrive: say so on macOS.
+        (quarantineNote(binDir, spec.binaries[0]) ? `. ${quarantineNote(binDir, spec.binaries[0])}` : ""),
       );
   }
 }

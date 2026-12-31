@@ -48,7 +48,7 @@ export interface KubeCtx {
 export type KubeState =
   | "no_kubectl" | "config_unreadable" | "no_local_context" | "not_local" | "unreachable" | "topology"
   | "pids_unreadable" | "pids_unlimited" | "no_engine" | "engine_unanswered"
-  | "not_installed" | "controller_not_ready" | "daemon_unreachable" | "ready" | "unchecked";
+  | "builder_unavailable" | "not_installed" | "controller_not_ready" | "daemon_unreachable" | "ready" | "unchecked";
 
 export interface KubeNeed {
   need: string;
@@ -421,6 +421,21 @@ function engineEnv(env: NodeJS.ProcessEnv, t: Target): NodeJS.ProcessEnv {
 
 type Checked = KubeNeed & { target?: Target; core?: string };
 
+/** Core chooses the first runtime whose engine answers. A docker on PATH need not be that one. */
+function dockerBuilderIssue(core: string, t: Target, ctx: KubeCtx): string | null {
+  const env = engineEnv(ctx.env, t);
+  const status = ctx.spawn(core, ["seat-image", "status", "--json"], { timeoutMs: 15_000, env });
+  if (status.status !== 0 || status.error || status.timedOut) return null;
+  let runtime: unknown;
+  try { runtime = JSON.parse(status.stdout)?.runtime; } catch { return null; }
+  if (typeof runtime !== "string" || !isAbsolute(runtime) || basename(runtime) !== "docker") return null;
+  if (/^(0|false|f)$/i.test(env.DOCKER_BUILDKIT?.trim() ?? "")) return "DOCKER_BUILDKIT disables BuildKit for Crew's Docker image builds";
+  const r = ctx.spawn(runtime, ["buildx", "version"], { timeoutMs: 5000, env });
+  if (r.timedOut) return "the Docker buildx check timed out";
+  return r.status === 0 && !r.error ? null : "the Docker CLI chosen by wicked-core has no working buildx plugin";
+}
+
+
 /** The readiness need. Spawns nothing under `probeOnly`. */
 export function checkKubernetes(ctx: KubeCtx): Checked {
   const { env, platform } = ctx;
@@ -455,6 +470,11 @@ export function checkKubernetes(ctx: KubeCtx): Checked {
   const command = `run \`${installCommand(core, t, env, platform)}\``;
   if (doc === null) {
     return fail("engine_unanswered", `wicked-core cluster status gave no status (${publicDiagnostic(status.stderr || status.error || "not a status document", env, platform)}); this wicked-core may predate the Kubernetes runner`, "npm i -g wicked-crew@latest, then run the installer again", core);
+  }
+  if (!t.guessed && (!doc.configured || (doc.reachable && doc.controllerReady === false))) {
+    const issue = dockerBuilderIssue(core, t, ctx);
+    if (issue) return fail("builder_unavailable", issue,
+      "Crew's worker launcher requires BuildKit. Install Docker's buildx plugin, unset DOCKER_BUILDKIT if disabled, verify `docker buildx version`, then run the installer again", core);
   }
   if (!doc.configured) return fail("not_installed", `the ${shownCtx} cluster answers and limits pod processes (${limit.pids}), but crew's part of it is not installed; the install proves seat isolation`, `${command} (it also proves NetworkPolicy is enforced)`, core);
   // The admin account just read the cluster, so starting it is not the fix; the install writes crew's account again.

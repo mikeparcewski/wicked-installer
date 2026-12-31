@@ -105,8 +105,9 @@ test("a bearer token comes from the named variable, is sent as a header, and is 
 test("install failure stops the journey; the install runs with the scratch HOME and prefix, not the real ones", async () => {
   let call = null;
   const args = J.parseArgs(["--tag", "next", "--scratch", scratchDir()]);
-  const r = await J.runJourney(args, { ...quiet, spawnSync: (cmd, a, o) => { if (a[0] === "config") return { status: 0, stdout: "apiVersion: v1\n" }; call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
-  assert.deepEqual(r.steps.map((s) => `${s.step}:${s.status}`), ["install:fail"]);
+  const r = await J.runJourney(args, { ...quiet, spawnSync: (cmd, a, o) => { if (a[0] === "config") return { status: 0, stdout: "apiVersion: v1\n" }; if (a[0] === "buildx") return { status: 0, stdout: "buildx v0 stub\n" }; call = { cmd, a, o }; return { status: 1, stderr: "boom\n" }; } });
+  // The builder step (journey-builder.test.mjs) depends on whether this host has docker on PATH.
+  assert.deepEqual(r.steps.filter((s) => s.step !== "builder").map((s) => `${s.step}:${s.status}`), ["install:fail"]);
   assert.deepEqual(call.a, ["-y", "wicked-installer@latest", "install", "wicked-crew"]);
   assert.equal(call.o.env.npm_config_tag, "next");
   assert.ok(call.o.env.HOME.startsWith(args.scratch) && call.o.env.npm_config_prefix.startsWith(args.scratch) && call.o.env.TMPDIR.startsWith(args.scratch));
@@ -141,7 +142,7 @@ test("start path: spawns wicked-crew on the scratch port with a whitelisted env,
   try {
     const args = own(["--token-env", "CIJ_TEST_TOKEN"]);
     const r = await J.runJourney(args, { ...quiet, portTaken: async () => false, spawn: (c, a, o) => { spawned = { c, a, o }; return child; }, waitHealthy: async () => true, getJson: (b, p, t) => { assert.equal(b, "http://127.0.0.1:7799"); assert.equal(t, "sekrit"); return fetch(`${d.url}${p}`).then(async (x) => ({ status: x.status, body: await x.json() })); }, spawnSync: sync(0) });
-    assert.deepEqual(r.steps.slice(0, 2).map((s) => `${s.step}:${s.status}`), ["install:skip", "serve:pass"]);
+    assert.deepEqual(r.steps.filter((s) => s.step !== "builder").slice(0, 2).map((s) => `${s.step}:${s.status}`), ["install:skip", "serve:pass"]);
     assert.equal(spawned.c, "wicked-crew");
     assert.deepEqual(spawned.a, ["serve", "--port", "7799"]);
     const env = spawned.o.env;

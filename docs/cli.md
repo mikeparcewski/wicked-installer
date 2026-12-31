@@ -214,9 +214,9 @@ host in the JSON result, including manual, skipped and unsupported entries.
 
 | Target | Behavior |
 |---|---|
-| `claude` | Update a managed key or skip a collision. Review the other entry before considering `--force`. Removal skips a user-modified entry. |
-| `codex` | Use the Codex MCP commands. A customized entry can be preserved in a separate copy before replacement. |
-| `opencode` | Registration depends on the CLI version and configuration shape. The report can call for manual removal. |
+| `claude` | Update an entry the installer wrote. When it finds a conflicting value, it skips the change unless you request replacement with `--force`. |
+| `codex` | Keep your commands and settings unless you explicitly replace or remove them. Read the proposed action and backup location first. |
+| `opencode` | Registration depends on the CLI version and configuration. Remove a server by hand following the path in the report. |
 | `pi` and `antigravity` | Report unsupported for this MCP command. |
 
 Preview removal with the same target. Read the individual results even on
@@ -226,6 +226,27 @@ returns 1.
 ```sh
 npx wicked-installer mcp remove receipt-graph --cli claude --dry-run --json
 ```
+
+### Keep your settings when you remove a server
+
+If you use several profiles, preview the change with the same `--claude-home`
+or `--codex-home` you used when adding the server. Check the file name and
+server key in the report before you continue.
+
+- **Claude Code** keeps an entry when an older installation record cannot
+  prove who wrote it. If you replaced a server with `--force` and later edited
+  it, uninstall keeps the edited entry and the saved original. To recover
+  the original, first save your edits, restore the value the installer wrote
+  and repeat the uninstall for that profile.
+- **Codex** keeps a changed entry during ordinary removal. If you choose
+  `--force`, check that the profile is correct. The installer saves the entry
+  in that profile’s `wicked-installer/kept-skills/` folder before removing it.
+  If the installer cannot isolate the entry safely, edit it by hand.
+- **OpenCode** leaves removal to you. Use the location in its report. A
+  configuration with comments may also need a manual update.
+
+An incomplete uninstall can exit with an error while keeping your settings
+intact. Review the recovery instructions before retrying.
 
 ## Add a skill pack
 

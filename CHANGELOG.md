@@ -5,6 +5,8 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-31
+
 ### Added
 
 - Crew installs check for a stable Node.js 22.12 or later before installing dependencies. Readiness lists Git, commit identity and GitHub access separately so you can tell which tasks need attention.
@@ -15,10 +17,13 @@ All notable changes to wicked-installer are documented here. The format follows
 
 ### Fixed
 
+- **PATH line for wicked-estate.** When the directory holding `wicked-estate` is not on PATH, the installer prints the exact line for zsh, bash or fish and names the right directory: npm's global bin dir for an npm install, `~/.local/bin` for the release archive layout. The line puts the directory first on PATH through your own startup files: `~/.zprofile` and `~/.zshrc` for zsh (`~/.zprofile` runs after macOS's `path_helper`, so an older copy in a system folder cannot win), `~/.bashrc` and bash's login file (`~/.bash_profile`, else `~/.profile`) for bash, and `fish_add_path --prepend` for fish. A `command -v wicked-estate && wicked-estate --version` check and its expected output follow. Each line is added once, on a line of its own, even when the file has no final newline. The uv PATH advice and the install guide use the same lines. The installer still writes no shell file, and prints nothing when the directory is already on PATH. On macOS, only the release archive layout gets a note on the quarantine mark a hand-copied file can carry.
+- An MCP update or uninstall preserves entries you created or edited. When an earlier Claude Code replacement has a saved original, the installer keeps it available for recovery. Codex recovery instructions now name the affected profile.
 - A failed Crew upgrade in the picker leaves the cluster untouched even if a second coding tool successfully copies its assets. Required checks that could not run remain visible in the final message.
 - Windows installs use the native ZIP extractor for Estate. Bare npm commands use executable extensions when the shell script and Windows launcher share a name.
 - `uninstall` names the plugin copy that an install without the Claude Code CLI left in `plugins/<id>`, when it is in a config folder that `uninstall` checks: `--claude-home`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. It said "not installed" before. The copy is not deleted, because the installer cannot tell who put it there (#131).
 - On Windows, the advice after a failed skills step lists the arguments of the retry, and prints no line to paste, when one of them holds `%` or `!`. cmd.exe could have changed the path in such a line: `%NAME%` when that variable is set, `!NAME!` when delayed expansion is on (#96).
+- Before it installs or repairs Crew's part of a local cluster, the installer checks that the Docker CLI chosen by wicked-core has a working buildx plugin. Without buildx, it skips that step and says how to install buildx. The install guide explains how to add buildx for each kind of Docker install, check the launcher image, and remove only that image by its exact tag. The clean-install journey links your own buildx plugin into its scratch Docker config and checks it before the install step.
 
 ## [0.11.10] - 2026-12-29
 
