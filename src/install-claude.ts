@@ -1580,6 +1580,8 @@ function wireMcp(
   notes: string[],
   mp: MarkerProduct,
   prev: MarkerProduct | undefined,
+  /** false for the mcp verb: an identical entry counts as this installer's only when a record already exists. */
+  adoptIdentical = true,
 ): number {
   const block = product.mcp;
   if (!block || Object.keys(block).length === 0) return 0;
@@ -1631,9 +1633,13 @@ function wireMcp(
       : {};
 
   const prevHashes = new Map<string, string>();
+  const prevPriors = new Map<string, unknown>();
   if (prev) {
     for (const f of prev.files) {
-      if (f.kind === "json-key" && f.file === fileMarker) prevHashes.set(f.pointer, f.wroteHash);
+      if (f.kind === "json-key" && f.file === fileMarker) {
+        prevHashes.set(f.pointer, f.wroteHash);
+        if (!adoptIdentical) prevPriors.set(f.pointer, f.prior);
+      }
     }
   }
 
@@ -1651,7 +1657,9 @@ function wireMcp(
     const actionTarget = `${fileMarker}${pointer}`;
     const existing = serverMap[name];
     const desiredHash = hashValue(desired);
-    let priorForMarker: unknown = null;
+    // A repeated or updated managed command must retain the original forced replacement for removal.
+    const unchangedOwner = existing !== undefined && prevHashes.get(pointer) === hashValue(existing);
+    let priorForMarker: unknown = unchangedOwner ? prevPriors.get(pointer) ?? null : null;
 
     if (existing === undefined) {
       serverMap[name] = desired;
@@ -1659,7 +1667,13 @@ function wireMcp(
       actions.push({ kind: "write-json-key", target: actionTarget, result: options.dryRun ? "planned" : "ok", detail: "added" });
     } else if (deepEqual(existing, desired)) {
       actions.push({ kind: "write-json-key", target: actionTarget, result: options.dryRun ? "planned" : "skipped", detail: "already current" });
-    } else if (prevHashes.get(pointer) === hashValue(existing)) {
+      // an identical entry this installer has no record of is the person's. Recording it would let a later
+      // `mcp remove` delete it as "the entry this installer wrote", so it is left unrecorded.
+      if (!adoptIdentical && !unchangedOwner) {
+        notes.push(`mcpServers.${name} is already configured identically and was not written by wicked-installer; left as the person's, not recorded`);
+        continue;
+      }
+    } else if (unchangedOwner) {
       serverMap[name] = desired;
       changed = true;
       actions.push({ kind: "write-json-key", target: actionTarget, result: options.dryRun ? "planned" : "ok", detail: "updated" });
@@ -2915,7 +2929,26 @@ function runUninstall(options: Options, registry: Registry): number {
         notes.push(`${target.dir}: not installed`);
         continue;
       }
+      if (id.startsWith("mcp-server:") && !witnessedMcpWrite(entry) && claudeEntryPresent(target, id.slice("mcp-server:".length))) {
+        failures += 1;
+        notes.push(`${id}: ${legacyUnprovenNote(target, id.slice("mcp-server:".length))}, then run the uninstall again`);
+        continue;
+      }
+      const firstAction = actions.length;
       const refused = removeMarkerEntry(entry, target, options, actions, notes);
+      // A registered MCP server entry that cannot be handled (changed since this installer wrote it, unreadable, or
+      // refused) is never dropped: its record, which may hold the value a --force write replaced, is kept, the entry is
+      // left as it is, and this product is reported incomplete. Other products are still uninstalled.
+      const blocked = id.startsWith("mcp-server:")
+        ? actions.slice(firstAction).filter((x) => x.kind === "remove" && x.result === "skipped" && !/^(already gone|file absent)/.test(x.detail ?? ""))
+        : [];
+      if (refused === 0 && blocked.length > 0) {
+        const key = id.slice("mcp-server:".length);
+        failures += 1;
+        notes.push(`${id}: mcpServers.${key} in ${target.mcpFile} was changed since wicked-installer wrote it, or cannot be read, so the entry and its record were kept (the record still holds any value a --force write replaced). ` +
+          `To finish: put back the value wicked-installer wrote, or delete mcpServers.${key} by hand, then run the uninstall again for this Claude home (--claude-home ${JSON.stringify(target.dir)}): it restores your earlier value, or clears the record`);
+        continue;
+      }
       if (refused > 0) {
         // A refused backup or a refused path: the entry is KEPT (the manifest still describes
         // what is on disk), the product is reported failed and the run exits non-zero.
@@ -3171,6 +3204,30 @@ function corruptStateFile(file: string): string | undefined {
   return undefined;
 }
 
+// Older verb markers made no distinction between adopting an identical value and actually writing.
+const VERB_WRITE_RECEIPT = "MCP configuration written, not adopted";
+function witnessedMcpWrite(entry: MarkerProduct): boolean {
+  return entry.notes?.includes(VERB_WRITE_RECEIPT) === true ||
+    entry.files.some(f => f.kind === "json-key" && f.prior != null);
+}
+
+// An older record that cannot show this installer wrote the entry (no write receipt and no --force prior) is never acted
+// on automatically: the entry and the record are kept and the person is told how to finish. Once the entry has been
+// removed by hand, the next remove or uninstall retires the record, since nothing of the person's is left to lose.
+function claudeEntryPresent(target: Target, key: string): boolean {
+  try {
+    return getByPointer(JSON.parse(readFileSync(target.mcpFile, "utf8")), `/mcpServers/${encodePointerToken(key)}`) !== undefined;
+  } catch (err) {
+    // A missing state file holds no entry; an unreadable one is treated as holding it, so nothing is retired.
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+function legacyUnprovenNote(target: Target, key: string): string {
+  return `an older wicked-installer recorded mcpServers.${key} without proof that it wrote it, so the entry and its record were kept. ` +
+    `If you no longer want it, delete mcpServers.${key} from ${target.mcpFile} by hand, then run \`wicked-installer mcp remove ${key} --cli claude --claude-home ${JSON.stringify(target.dir)}\` to clear the record`;
+}
+
 function claudeMcpUpsert(a: McpArgs, target: Target, options: Options): McpEntry {
   const entry = (result: McpResult, detail: string): McpEntry => ({ cli: "claude", result, target: target.mcpFile, detail });
   const raw = readMarkerRaw(target.dir);
@@ -3201,7 +3258,7 @@ function claudeMcpUpsert(a: McpArgs, target: Target, options: Options): McpEntry
   const actions: Action[] = [];
   const notes: string[] = [];
   try {
-    wireMcp(product, target, options, actions, notes, mp, prev);
+    wireMcp(product, target, options, actions, notes, mp, prev && witnessedMcpWrite(prev) ? prev : undefined, false);
   } catch (err) {
     return entry("failed", err instanceof Error ? err.message : String(err));
   }
@@ -3218,16 +3275,16 @@ function claudeMcpUpsert(a: McpArgs, target: Target, options: Options): McpEntry
     case "overwrote foreign (--force)": result = "updated"; detail = "overwrote a foreign entry (--force); its prior value is kept in the marker and restored on remove"; break;
     default: return entry("skipped", `collision-skipped: mcpServers.${a.key} holds a foreign value; use --force to overwrite${extra}`);
   }
+  // No CLI config change belongs on the consent card. Retain any prior marker unchanged too.
+  if (result === "converged") return entry(result, `${detail}${extra}`);
   if (options.dryRun) return entry("planned", `would be ${result}: ${detail}${extra}`);
-  const unchanged = prev !== undefined && result === "converged" && deepEqual(prev.files, mp.files);
-  if (!unchanged) {
-    marker.products[id] = mp;
-    marker.updatedAt = new Date().toISOString();
-    try {
-      flushMarkerV2(target.dir, marker, options);
-    } catch (err) {
-      return entry("failed", `config written but the marker was not: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  mp.notes.push(VERB_WRITE_RECEIPT);
+  marker.products[id] = mp;
+  marker.updatedAt = new Date().toISOString();
+  try {
+    flushMarkerV2(target.dir, marker, options);
+  } catch (err) {
+    return entry("failed", `config written but the marker was not: ${err instanceof Error ? err.message : String(err)}`);
   }
   return entry(result, `${detail}${extra}`);
 }
@@ -3252,6 +3309,9 @@ function claudeMcpRemove(a: McpArgs, target: Target, options: Options): McpEntry
       : entry("skipped", `absent: no mcpServers.${a.key}`);
   }
   const actions: Action[] = [];
+  if (!witnessedMcpWrite(rec) && claudeEntryPresent(target, a.key)) {
+    return entry("manual", legacyUnprovenNote(target, a.key));
+  }
   const refused = removeMarkerEntry(rec, target, options, actions);
   const act = actions.find((x) => x.kind === "remove" || x.kind === "restore-prior");
   if (refused > 0 || act?.result === "failed") return entry("failed", act?.detail ?? "removal refused; the marker record is kept");

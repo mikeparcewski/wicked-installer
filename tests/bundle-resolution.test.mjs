@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const registry = JSON.parse(readFileSync(join(root, "registry.json"), "utf8"));
-const { resolve } = await import(join(root, "dist", "resolver.js"));
+const { resolve, installOrder, runInstallPlan } = await import(join(root, "dist", "resolver.js"));
 
 const idsOf = (r) => new Set([...r.selected, ...r.added].map((p) => p.id));
 
@@ -58,4 +58,48 @@ test("a nested request is explicit once, implicit Crew is retained and refusals 
   assert.deepEqual(r.blocked, ["unknown"]);
   assert.equal(r.refused.length, 1);
   assert.match(r.refused[0], /wicked-testing is retired/);
+});
+
+test("explicit and implicit requirements run before their consumers, without changing the display lists", () => {
+  for (const ids of [["wicked-studio", "wicked-crew"], ["wicked-crew", "wicked-studio"],
+    ["wicked-vault", "wicked-crew"], ["wicked-studio", "wicked-garden"], ["wicked-core", "wicked-estate"]]) {
+    const { added, selected } = resolve(ids);
+    const products = [...added, ...selected];
+    const plan = installOrder(products);
+    assert.deepEqual(products, [...added, ...selected]);
+    const seen = new Set();
+    for (const product of plan) {
+      assert.ok(!seen.has(product.id));
+      for (const id of product.requires) assert.ok(seen.has(id), id + " before " + product.id);
+      seen.add(product.id);
+    }
+    assert.deepEqual(seen, new Set(products.map(p => p.id)));
+  }
+});
+
+test("a failed install holds its direct and transitive dependents but other products continue", async () => {
+  const { added, selected } = resolve(["wicked-studio", "wicked-core", "wicked-interactive", "wicked-vault"]);
+  const attempted = [];
+  const plan = await runInstallPlan([...added, ...selected], async ({ id }) => {
+    attempted.push(id);
+    return { productId: id, success: id !== "wicked-vault", skipped: false, message: id };
+  });
+  assert.deepEqual(attempted, ["wicked-estate", "wicked-vault", "wicked-interactive"]);
+  assert.deepEqual(plan.successful, ["wicked-estate", "wicked-interactive"]);
+  assert.equal(plan.results.filter(r => !r.success).length, 1);
+  assert.equal(plan.held.length, 4);
+  for (const name of ["Garden", "Crew", "Studio", "Core"]) {
+    assert.ok(plan.held.some(line => line.includes("Wicked " + name + " was not installed because wicked-vault failed")));
+  }
+});
+
+test("manual and planned successes keep the dependent in the plan", async () => {
+  const { added, selected } = resolve(["wicked-garden"]);
+  for (const flags of [{ skipped: true }, { skipped: false, planned: true }]) {
+    const plan = await runInstallPlan([...added, ...selected], async ({ id }) => ({
+      productId: id, success: true, message: id, ...flags,
+    }));
+    assert.deepEqual(plan.successful, ["wicked-vault", "wicked-garden"]);
+    assert.deepEqual(plan.held, []);
+  }
 });

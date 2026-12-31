@@ -359,7 +359,14 @@ test("mcp verb codex (#117): the person's env is not drift; a real drift keeps a
     assert.equal(readFileSync(config, "utf8"), original, "a converged entry is not rewritten");
     assert.deepEqual(keptIn(home), []);
 
-    const moved = up("--arg", "/srv/b.js");
+    // the entry was written by the person: without --force it is collision-skipped and config.toml is untouched.
+    const skipped = up("--arg", "/srv/b.js");
+    assert.equal(skipped.status, 0, skipped.out);
+    assert.equal(json(skipped).clis[0].result, "skipped", skipped.stdout);
+    assert.equal(readFileSync(config, "utf8"), original, "an entry the installer did not write is left byte-identical");
+    assert.deepEqual(keptIn(home), []);
+
+    const moved = up("--arg", "/srv/b.js", "--force");
     assert.equal(moved.status, 0, moved.out);
     assert.equal(json(moved).clis[0].result, "updated", moved.stdout);
     const kept = keptIn(home);
@@ -445,11 +452,18 @@ test("mcp verb codex (#117): a multi-line string inside an inline table is refus
 
     const http = '[mcp_servers.acme-notes]\nurl = "https://example.invalid/mcp"\n';
     writeFileSync(config, http);
+    // a personal HTTP entry is skipped by default: unchanged, no backup.
     const r2 = remove();
-    assert.equal(json(r2).clis[0].result, "removed", r2.stdout);
+    assert.equal(json(r2).clis[0].result, "skipped", r2.stdout);
+    assert.equal(readFileSync(config, "utf8"), http);
+    assert.deepEqual(keptIn(home), []);
+    // With --force (consent) the backup is taken and the entry is actually removed, as originally intended.
+    const r3 = run(w, "central", ["mcp", "remove", "acme-notes", "--cli", "codex", "--codex-home", home, "--json", "--force"], { CODEX_STUB_LOG: log });
+    assert.equal(json(r3).clis[0].result, "removed", r3.stdout);
     const kept = keptIn(home);
-    assert.equal(kept.length, 1, r2.out);
+    assert.equal(kept.length, 1, r3.out);
     assert.match(readFileSync(kept[0], "utf8"), /url = "https:\/\/example\.invalid\/mcp"/);
+    assert.ok(!readFileSync(config, "utf8").includes("[mcp_servers.acme-notes]"), "the entry was actually removed");
   } finally { rmSync(w.home, { recursive: true, force: true }); }
 });
 

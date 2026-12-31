@@ -27,9 +27,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_PORT = 7791;
@@ -199,6 +199,44 @@ export function childEnv({ scratch, home, prefix, tools, tag, port, kubeconfig, 
   return env;
 }
 
+/** The operator's buildx plugin, and nothing else of their docker config, for the child's scratch config: one symlink
+ *  at <scratch docker config>/cli-plugins/docker-buildx. Looks in <real config>/cli-plugins and in the absolute
+ *  `cliPluginsExtraDirs` the real config.json names (only that key is read). Writes no config.json, so no auths,
+ *  credsStore, credHelpers or contexts reach the child. System plugin dirs (/usr/lib/docker/cli-plugins, ...) need no
+ *  link: docker searches them whatever DOCKER_CONFIG says. Returns the linked plugin, or null. */
+export function linkBuildxPlugin(realConfigDir, scratchConfigDir, platform = process.platform) {
+  const name = platform === "win32" ? "docker-buildx.exe" : "docker-buildx";
+  const dirs = [join(realConfigDir, "cli-plugins")];
+  try {
+    const extra = JSON.parse(readFileSync(join(realConfigDir, "config.json"), "utf8"))?.cliPluginsExtraDirs;
+    if (Array.isArray(extra)) for (const d of extra) if (typeof d === "string" && isAbsolute(d)) dirs.push(d);
+  } catch { /* no readable config: only the cli-plugins dir */ }
+  for (const d of dirs) {
+    let target;
+    try { target = realpathSync(join(d, name)); } catch { continue; }
+    let st;
+    try { st = statSync(target); } catch { continue; }
+    if (!st.isFile() || (platform !== "win32" && (st.mode & 0o111) === 0)) continue;
+    const pluginDir = join(scratchConfigDir, "cli-plugins");
+    mkdirSync(pluginDir, { recursive: true, mode: 0o700 });
+    symlinkSync(target, join(pluginDir, name));
+    return target;
+  }
+  return null;
+}
+
+/** Does the docker CLI build with BuildKit in exactly the child's environment? `docker buildx version` must answer and
+ *  DOCKER_BUILDKIT must not turn BuildKit off; without it crew's floor image is built with an empty launcher. */
+export function childBuilder(docker, env, spawnSyncFn = spawnSync) {
+  if (/^(0|false|f)$/i.test(String(env.DOCKER_BUILDKIT ?? "").trim())) {
+    return result("builder", "fail", "DOCKER_BUILDKIT turns BuildKit off in the child's environment", "unset DOCKER_BUILDKIT");
+  }
+  const r = spawnSyncFn(docker, ["buildx", "version"], { env, encoding: "utf8", timeout: 15_000 });
+  if (r.status === 0) return result("builder", "pass", `docker buildx answers in the child's environment: ${String(r.stdout ?? "").trim().split("\n")[0].slice(0, 120)}`);
+  return result("builder", "fail", `docker buildx version failed in the child's environment (${r.error ? "did not run" : `exit ${r.status}`}), so crew's floor image would be built with an empty launcher`,
+    "install the buildx plugin for this docker (docs/INSTALL.md, Docker image builder (buildx)); the child keeps only the plugin from your docker config");
+}
+
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 
 /** Run the journey. `deps` lets a test replace the process and network edges. */
@@ -253,6 +291,8 @@ export async function runJourney(args, deps = {}) {
   }
   mkdirSync(kubeDir, { recursive: true, mode: 0o700 });
   mkdirSync(dockerDir, { recursive: true, mode: 0o700 });
+  // The user's builder survives the scratch config: only the buildx plugin is linked in, never config.json.
+  linkBuildxPlugin(process.env.DOCKER_CONFIG || join(realHome, ".docker"), dockerDir);
   const needsKube = !(args.url && !args.stateHome);
   if (needsKube) {
     const view = spawnSyncFn(linked.includes("kubectl") ? join(toolsDir, "kubectl") : "kubectl", ["config", "view", "--minify", "--flatten", "--context", args.context], { env: { HOME: realHome, PATH: `${toolsDir}${delimiter}/usr/bin:/bin`, ...(process.env.KUBECONFIG ? { KUBECONFIG: process.env.KUBECONFIG } : {}) }, encoding: "utf8", timeout: 30_000 });
@@ -277,6 +317,12 @@ export async function runJourney(args, deps = {}) {
   if (!deps.noSignals) for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, onSignal);
 
   try {
+    // The install and the daemon build crew's floor image with this docker: prove BuildKit first, as the child sees it.
+    if (!args.url) {
+      if (linked.includes("docker")) out.push(childBuilder(join(toolsDir, "docker"), env, spawnSyncFn));
+      else out.push(result("builder", "info", "no docker CLI on PATH; the docker builder was not checked"));
+      if (out[out.length - 1].status === "fail") { keep = true; return { scratch, steps: out }; }
+    }
     if (args.skipInstall || args.url) out.push(result("install", "skip", args.url ? "using the daemon at --url" : "--skip-install"));
     else {
       const r = spawnSyncFn("npx", ["-y", `wicked-installer@${args.installerTag}`, "install", "wicked-crew"], { env, encoding: "utf8", timeout: 600_000 });

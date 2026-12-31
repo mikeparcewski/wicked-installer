@@ -125,6 +125,7 @@ test("findGardenForCrew: Claude Code cache under CLAUDE_CONFIG_DIR, and a bad ov
 test("first-run B3/C5: crew readiness is PENDING while crew sees no garden, uv or estate — and names each fix", { skip }, (t) => {
   const sb = sandbox(t);
   sb.exe(sb.bin, "wicked-crew");
+  sb.exe(sb.bin, "node");
   const crew = byId["wicked-crew"];
   const pending = preflight([crew], { env: sb.env, platform: "linux", probeOnly: true }).find((r) => r.capability === "daemon");
   assert.equal(pending.state, "pending");
@@ -163,13 +164,22 @@ test("first-run C5: with crew ready, the end message says exactly how to start S
   const out = strip(doneLine({ dryRun: false }, 0, "ready"));
   assert.match(out, /wicked-crew serve/);
   assert.match(out, /npx wicked-crew serve/);
+  assert.match(out, /First start may download Garden's Python packages/);
+  assert.match(out, /check Crew's output for sync errors/i);
+  const anotherPending = strip(doneLine({ dryRun: false }, 1, "ready"));
+  assert.match(anotherPending, /prerequisite checks passed/);
+  assert.match(out, /Before committing or opening a pull request/);
+  assert.doesNotMatch(anotherPending, /Wicked Crew is ready/);
+  assert.doesNotMatch(strip(doneLine({ dryRun: true }, 0, "ready")), /first start|wicked-crew serve/i);
+  assert.doesNotMatch(strip(doneLine({ dryRun: false }, 0, "absent")), /first start|wicked-crew serve/i);
   assert.ok(out.includes(STUDIO_URL) && STUDIO_URL === "http://127.0.0.1:7701", out);
 });
 
 test("first-run C5: never 'Done!' while crew's needs are pending; the start step still shown for after", () => {
   const out = strip(doneLine({ dryRun: false }, 1, "pending"));
   assert.doesNotMatch(out, /Done!/);
-  assert.match(out, /can't run jobs yet/);
+  assert.match(out, /pending or unchecked/);
+  assert.doesNotMatch(out, /can't run jobs yet/);
   assert.match(out, /wicked-crew serve/);
 });
 
@@ -212,9 +222,20 @@ test("first-run P11: the CLI prompt has no 'legacy direct install' jargon", () =
   assert.match(ui, /select none to skip per-agent setup/);
 });
 
-test("first-run C8: the PATH fix on macOS writes to ~/.zprofile (zsh never reads ~/.profile)", () => {
-  assert.match(pathFix("/x/.local/bin", "darwin"), /~\/\.zprofile/);
-  assert.match(pathFix("/x/.local/bin", "linux"), /~\/\.profile/);
+test("first-run C8: the PATH fix prepends through the user's own startup files for the user's shell", () => {
+  // $SHELL names the shell: just that line. zsh: ~/.zprofile (login, after path_helper) and ~/.zshrc (interactive).
+  const zsh = pathFix("/x/.local/bin", "darwin", { env: { SHELL: "/bin/zsh" }, home: "/nonexistent-home", binary: "uv" });
+  assert.match(zsh, /^put it first on PATH \(zsh; /);
+  assert.ok(zsh.includes(`for f in "\${ZDOTDIR:-$HOME}/.zprofile" "\${ZDOTDIR:-$HOME}/.zshrc"; do grep -qsxF 'export PATH="/x/.local/bin:$PATH"' "$f" || printf '\\n%s\\n' 'export PATH="/x/.local/bin:$PATH"' >> "$f"; done`), zsh);
+  assert.match(zsh, /then open a new terminal and check: command -v uv && uv --version \(expected: \/x\/\.local\/bin\/uv, then the uv version line\)$/);
+  // bash: ~/.bashrc plus the login file it reads (~/.profile when none exists).
+  const bash = pathFix("/x/.local/bin", "linux", { env: { SHELL: "/bin/bash" }, home: "/nonexistent-home" });
+  assert.ok(bash.includes("for f in ~/.bashrc ~/.profile; do"), bash);
+  assert.ok(pathFix("/x/.local/bin", "darwin", { env: { SHELL: "/usr/local/bin/fish" }, home: "/h" }).includes('fish_add_path --prepend --move "/x/.local/bin"  # fish 3.2 or later'));
+  // No usable $SHELL: the line for each of zsh, bash and fish, as the estate guidance does.
+  const any = pathFix("/x/.local/bin", "darwin", { env: {}, home: "/nonexistent-home" });
+  assert.match(any, /^put it first on PATH \(run once, the line for your shell; [^)]*\): zsh: for f in .* \| bash: for f in ~\/\.bashrc ~\/\.profile; do .* \| fish: fish_add_path --prepend --move "\/x\/\.local\/bin"  # fish 3\.2 or later, then open a new terminal$/);
+  assert.doesNotMatch(zsh + bash + any, /notariz|finder|browser|\|\| echo/i);
 });
 
 // --- C5: status before install ------------------------------------------------------------
@@ -288,7 +309,7 @@ test("crew readiness judges uv and estate on crew's PATH: uv only in UV_INSTALL_
   const row = preflight([byId["wicked-crew"]], { env, platform: "linux", probeOnly: true }).find((r) => r.capability === "daemon");
   const uv = row.needs.find((n) => n.need === "uv");
   assert.equal(uv.met, false);
-  assert.equal(uv.remedy, pathFix(uvDir, "linux"));
+  assert.equal(uv.remedy, pathFix(uvDir, "linux", { env, home: sb.home, binary: "uv" }));
   assert.equal(row.needs.find((n) => n.need === "backend wicked-estate").met, true);
 });
 
@@ -308,7 +329,7 @@ test("ensureUv: when astral is told not to edit the profile, the message gives t
   const env = { ...sb.env, UV_NO_MODIFY_PATH: "1" };
   const r = await ensureUv({ needed: true, dryRun: false, offline: false, env, platform: "linux", home: sb.home, run: () => { sb.exe(local, "uv"); return { status: 0 }; } });
   assert.equal(r.action, "installed");
-  assert.ok(r.message.includes(pathFix(local, "linux")), r.message);
+  assert.ok(r.message.includes(pathFix(local, "linux", { env, home: sb.home, binary: "uv" })), r.message);
   assert.doesNotMatch(r.message, /open a new terminal to use it there/);
 });
 
@@ -586,6 +607,7 @@ test("#56: the floor comes from the installed crew when present, else the pinned
 test("older crew: estate only in ~/.local/bin is not on its PATH, so crew is pending even with uv and garden met", { skip }, (t) => {
   const sb = sandbox(t);
   fakeCrew(sb, "0.17.1");
+  sb.exe(sb.bin, "node");
   sb.exe(sb.bin, "uv");
   sb.pluginRoot(join(sb.home, ".claude", "plugins", "wicked-garden"));
   sb.exe(join(sb.home, ".local", "bin"), "wicked-estate");
@@ -655,7 +677,7 @@ test("#64: interactive Claude hooks offer installs Python once after confirmatio
   const r = await pythonOffer(t);
   assert.equal(r.prompts.length, 1);
   assert.equal(r.prompts[0].default, true);
-  assert.match(r.prompts[0].message, /Claude Code runs wicked-garden's hooks with python3, and .*Python 3\.9\.6/);
+  assert.match(r.prompts[0].message, /Claude Code tries python3, python and py -3 .*Python 3\.9\.6/);
   assert.ok(r.prompts[0].message.includes(`${r.uv} python install 3.12 --default --preview`));
   assert.deepEqual(r.runs, [r.uv]);
   assert.ok(r.logs.some((line) => /Installed Python 3\.12/.test(line)));
@@ -663,6 +685,7 @@ test("#64: interactive Claude hooks offer installs Python once after confirmatio
 
 for (const [name, changes] of [
   ["Python >= 3.10", { version: "Python 3.10.0" }],
+  ["unknown Python version", { version: "unrelated tool 8.17.1" }],
   ["no uv", { noUv: true }],
   ["non-interactive", { flags: { interactive: false } }],
   ["dry-run", { flags: { dryRun: true } }],
@@ -935,4 +958,92 @@ test("installer#90: crew installed without any garden it can use gets the warnin
   const r = ensureGardenForCrew({ productIds: ["wicked-crew"], dryRun: false, env: sb.env, platform: "linux", latest: () => assert.fail("no npm copy"), run: () => assert.fail("garden not in the set") });
   assert.equal(r.action, "not-needed");
   assert.match(r.message, /^warning: crew will use no wicked-garden: none at or above 12\.68\.0; run `npm install -g wicked-garden@latest`/);
+});
+
+// Exercise individual registry capabilities without unrelated tools on the test machine.
+function firstUseRow(sb, product, id, options = {}) {
+  const cap = byId[product].capabilities.find((c) => c.id === id);
+  const needs = id === "daemon" ? cap.needs.filter((n) => n.kind === "crew-garden") : cap.needs;
+  return preflight([{ id: product, capabilities: [{ ...cap, needs }] }], {
+    env: sb.env, platform: "linux", offline: true, spawn: () => assert.fail("unexpected command"), ...options,
+  })[0];
+}
+
+test("status respects Crew's installed Garden floor and discovery order without installation", { skip }, (t) => {
+  const sb = sandbox(t);
+  fakeCrewWithFloor(sb, "0.19.0", "12.68.0");
+  const stale = sb.pluginRoot(join(sb.home, ".claude", "plugins", "wicked-garden"), "12.67.0");
+  const row = (probeOnly = false) => firstUseRow(sb, "wicked-crew", "daemon", { probeOnly });
+  for (const plan of [false, true]) {
+    const old = row(plan);
+    assert.equal(old.state, "pending");
+    assert.match(old.needs[0].detail, /12\.67\.0.*12\.68\.0/);
+    assert.match(old.needs[0].remedy, /update.*12\.68\.0/);
+  }
+  fakeNpmGarden(sb, "12.68.0");
+  assert.equal(row().state, "ready");
+  assert.match(row().needs[0].detail, /npm package.*12\.68\.0/);
+  sb.env.WICKED_CREW_SKILLS_SOURCE = stale;
+  assert.equal(row().state, "ready");
+  assert.match(row().needs[0].detail, /explicit override/);
+});
+
+test("an unreadable Crew floor cannot certify Garden from a guessed version", { skip }, (t) => {
+  const sb = sandbox(t);
+  fakeCrew(sb, "0.19.0");
+  fakeNpmGarden(sb, "12.99.0");
+  const row = firstUseRow(sb, "wicked-crew", "daemon");
+  assert.equal(row.state, "unchecked");
+  assert.equal(crewStateOf(["wicked-crew"], [row]), "pending");
+  assert.match(row.needs[0].detail, /could not read.*minimum/i);
+});
+
+test("Garden hook fallbacks, ambiguous earlier commands, missing and unsupported Python", { skip }, (t) => {
+  for (const [platform, commands, expected] of [
+    ["linux", { python: "Python 3.12.0" }, "ready"],
+    ["win32", { "py.EXE": "Python 3.15.0" }, "ready"],
+    ["linux", { python3: "Python 3.9.0", python: "Python 3.12.0" }, "unchecked"],
+    ["linux", { python3: "unexpected 3.14.3" }, "unchecked"],
+    ["linux", { python3: "Python 3.16.0" }, "pending"],
+    ["linux", {}, "pending"],
+  ]) {
+    const sb = sandbox(t);
+    const replies = new Map(Object.entries(commands).map(([cmd, version]) => [sb.exe(sb.bin, cmd), version]));
+    const spawn = (bin, args) => {
+      assert.ok(replies.has(bin));
+      assert.deepEqual(args, platform === "win32" ? ["-3", "--version"] : ["--version"]);
+      return { status: 0, stdout: replies.get(bin), stderr: "" };
+    };
+    const row = firstUseRow(sb, "wicked-garden", "plugin-scripts", { platform, spawn });
+    assert.equal(row.state, expected, JSON.stringify(commands));
+    if (expected === "pending") assert.match(row.needs[0].remedy, /uv python install/);
+    if (expected === "unchecked") assert.match(row.needs[0].detail, /Claude Code/);
+  }
+});
+
+test("Garden doctor selects the Python evidence for scripts, independently of Claude hooks", { skip }, (t) => {
+  const sb = sandbox(t);
+  const garden = sb.exe(sb.bin, "wicked-garden");
+  const python = sb.exe(sb.bin, "python3");
+  const product = byId["wicked-garden"];
+  const capabilities = product.capabilities.filter((c) => ["skill-scripts", "plugin-scripts"].includes(c.id));
+  for (const [version, expected] of [["Python 3.15.0", "ready"], ["Python 3.9.1", "pending"], [null, "unchecked"], ["unknown", "unchecked"]]) {
+    let hooks = 0, doctors = 0;
+    const spawn = (bin, args, env) => {
+      if (bin === python) {
+        hooks++;
+        return { status: 0, stdout: "Python 3.12.1", stderr: "" };
+      }
+      doctors++;
+      assert.equal(bin, garden);
+      assert.deepEqual(args, ["doctor"]);
+      assert.equal(env.UV_OFFLINE, "1");
+      return { status: 0, stdout: JSON.stringify({ ok: true, python: { kind: "venv", version } }), stderr: "" };
+    };
+    const ordered = version === null ? capabilities.map((c) => ({ ...c, needs: [...c.needs].reverse() })) : capabilities;
+    const rows = preflight([{ ...product, capabilities: ordered }], { env: sb.env, platform: "linux", offline: true, spawn });
+    assert.equal(rows.find((r) => r.capability === "skill-scripts").state, expected);
+    assert.equal(rows.find((r) => r.capability === "plugin-scripts").state, "ready");
+    assert.deepEqual([hooks, doctors], [1, 1]);
+  }
 });

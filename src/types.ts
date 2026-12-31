@@ -57,6 +57,8 @@ export interface Capability {
   hosts?: string[];
   /** Pending here is reported, never a blocker for the rest of the product. */
   optional?: boolean;
+  /** What it is needed for, shown behind the label instead of "optional". */
+  neededFor?: string;
   needs: CapabilityNeed[];
 }
 
@@ -71,6 +73,14 @@ export type CapabilityNeed =
   | { kind: "python"; min: string; launcher?: boolean }
   /** Crew's job skills environment is built with uv; its standalone installer may place it off PATH. */
   | { kind: "uv" }
+  /** Minimum runtime for the selected product. The installer itself can run on older Node. */
+  | { kind: "node"; min: string }
+  /** Git version thresholds for optional merge-tree support and Wicked Apps. */
+  | { kind: "git"; mergeTree: string; apps: string }
+  /** A name and email git can put on a commit. Declared after `git`, whose result it reuses. */
+  | { kind: "git-identity" }
+  /** The GitHub CLI, signed in to github.com (pull requests only). */
+  | { kind: "gh" }
   /** A wicked-garden plugin root where wicked-crew's daemon looks for it (src/crew-garden.ts mirrors crew's order). */
   | { kind: "crew-garden" }
   /** The local Kubernetes cluster crew's governed seats run in (src/kubernetes.ts): kubectl, a local

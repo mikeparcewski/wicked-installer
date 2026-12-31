@@ -48,7 +48,7 @@ function sandbox() {
   const fake = (name, out, code = 0) =>
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\nprintf '%s\\n' '${out.replace(/'/g, "'\\''")}'\nexit ${code}\n`, { mode: 0o755 });
   const spawned = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
-  return { tmp, env, fake, spawned, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
+  return { tmp, bin, env, fake, spawned, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
 }
 
 const by = (rows, id) => rows.find((r) => r.capability === id);
@@ -243,12 +243,12 @@ test("the registry declares garden's runtime needs — launcher, python, vault b
   for (const p of reg.products) {
     for (const c of p.capabilities ?? []) {
       assert.ok(typeof c.id === "string" && typeof c.label === "string" && Array.isArray(c.needs) && c.needs.length > 0, `${p.id}/${c.id} shape`);
-      for (const n of c.needs) assert.ok(["launcher", "backend", "python", "uv", "crew-garden", "kubernetes"].includes(n.kind), `${p.id}/${c.id} need kind ${n.kind}`);
+      for (const n of c.needs) assert.ok(["launcher", "backend", "python", "node", "uv", "crew-garden", "kubernetes", "git", "git-identity", "gh"].includes(n.kind), `${p.id}/${c.id} need kind ${n.kind}`);
     }
   }
 });
 
-test("crew daemon stays pending without uv and is ready with HOME/.local/bin/uv, even under probeOnly", { skip }, () => {
+test("Crew checks the uv in HOME/.local/bin and the active Node version, unless planning", { skip }, () => {
   const sb = sandbox();
   try {
     const reg = JSON.parse(readFileSync(new URL("../registry.json", import.meta.url), "utf8"));
@@ -256,6 +256,10 @@ test("crew daemon stays pending without uv and is ready with HOME/.local/bin/uv,
     // This case is about uv; the local-Kubernetes need has its own tests (kubernetes.test.mjs).
     const crew = { ...registered, capabilities: registered.capabilities.map((c) => ({ ...c, needs: c.needs.filter((n) => n.kind !== "kubernetes") })) };
     sb.fake("wicked-crew", "must not run");
+    // Make the installed Crew floor readable so only uv/Node determine this case.
+    mkdirSync(join(sb.bin, "dist", "skills"), { recursive: true });
+    writeFileSync(join(sb.bin, "package.json"), JSON.stringify({ name: "wicked-crew", version: "0.19.0" }));
+    writeFileSync(join(sb.bin, "dist", "skills", "plugin-source.js"), 'export const REQUIRED_GARDEN_VERSION = "12.66.0";');
     const opts = { env: sb.env, platform: "linux", probeOnly: true };
     const missing = by(preflight([crew], opts), "daemon");
     assert.equal(missing.state, "pending");
@@ -272,16 +276,59 @@ test("crew daemon stays pending without uv and is ready with HOME/.local/bin/uv,
     const garden = join(sb.env.HOME, ".codex", "plugins", "cache", "wicked-garden", "wicked-garden", "12.66.0", ".claude-plugin");
     mkdirSync(garden, { recursive: true });
     writeFileSync(join(garden, "plugin.json"), JSON.stringify({ version: "12.66.0" }));
-    for (const probeOnly of [true, false]) {
-      const ready = by(preflight([crew], { ...opts, probeOnly }), "daemon");
-      assert.equal(ready.state, "ready");
-      const found = ready.needs.find((n) => n.need === "uv");
-      assert.equal(found.met, true);
-      assert.notEqual(found.verified, false);
-      assert.ok(found.detail.includes(uv));
-      // crew's daemon appends ~/.local/bin to its own PATH at boot, so crew finds it there.
-    }
-    assert.equal(sb.spawned(), "", "neither crew nor uv was executed");
+    sb.fake("node", "v22.12.0");
+    const plan = by(preflight([crew], opts), "daemon");
+    assert.equal(plan.state, "unchecked");
+    assert.ok(plan.needs.find((n) => n.need === "uv").detail.includes(uv));
+    assert.equal(plan.needs.find((n) => n.need === "uv").verified, false);
+    assert.equal(sb.spawned(), "", "dry runs execute neither Crew nor its prerequisites");
+    const check = () => by(preflight([crew], { ...opts, offline: true, probeOnly: false }), "daemon");
+    const failed = check();
+    assert.equal(failed.state, "pending", "an executable that exits with an error cannot establish readiness");
+    assert.equal(failed.needs.find((n) => n.need === "uv").met, false);
+    writeFileSync(uv, "#!/bin/sh\n[ \"$UV_OFFLINE\" = 1 ] || exit 2\ncase \"$*\" in\n --version) echo 'uv 0.13.14 (sample build)' ;;\n 'sync --help') echo ' --frozen --no-dev ' ;;\n *) exit 3 ;;\nesac\n");
+    const ready = check();
+    assert.equal(ready.state, "ready", JSON.stringify(ready.needs));
+    const found = ready.needs.find((n) => n.need === "uv");
+    assert.ok(found.met && found.detail.includes(uv));
+    assert.match(found.detail, /sync --no-dev --frozen/);
+    assert.doesNotMatch(sb.spawned(), /wicked-crew/);
+    sb.fake("node", "v20.20.2");
+    const tooOld = check();
+    assert.equal(tooOld.state, "pending");
+    const node = tooOld.needs.find((n) => n.need === "Node.js 22.12.0+");
+    assert.match(node.detail, /20\.20\.2/);
+    assert.match(node.remedy, /22\.12\.0/);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("Crew runtime checks refuse unusable sync support and malformed version output without running jobs", { skip }, () => {
+  const sb = sandbox();
+  try {
+    for (const tool of ["node", "uv"]) sb.fake(tool, "not executed");
+    const crew = { id: "wicked-crew", capabilities: [{ id: "daemon", label: "Crew", needs: [{ kind: "node", min: "22.12.0" }, { kind: "uv" }] }] };
+    const verify = ({ node = "v26.15.0", uv = "uv 0.13.14", help = "--no-dev --frozen", fault }) => {
+      const cmds = [];
+      const row = by(preflight([crew], { env: sb.env, platform: "linux", offline: true, spawn: (bin, args, extraEnv) => {
+        const tool = bin.split("/").at(-1);
+        const key = tool + " " + args.join(" ");
+        cmds.push(key);
+        if (tool === "uv") assert.equal(extraEnv.UV_OFFLINE, "1");
+        const stdout = { "node --version": node, "uv --version": uv, "uv sync --help": help }[key];
+        assert.equal(typeof stdout, "string");
+        return { status: fault === key ? null : 0, stdout, stderr: "must stay private", ...(fault === key ? { error: "timeout" } : {}) };
+      } }), "daemon");
+      assert.ok(cmds.length >= 2 && cmds.length <= 3);
+      assert.doesNotMatch(JSON.stringify(row), /must stay private/);
+      return row.state;
+    };
+    for (const node of ["v22.11.9", "v20.20.2", "v22.12.0-rc.1", "node is missing, try v24.0.1", ""]) assert.equal(verify({ node }), "pending");
+    for (const uv of ["anything 1.2.3", "uv failed", "uv 0.13.14\nwrong", ""]) assert.equal(verify({ uv }), "pending");
+    for (const help of ["--no-dev", "--frozen", "--frozen-only --no-dev", "--no-dev-tools --frozen", ""]) assert.equal(verify({ help }), "pending");
+    for (const fault of ["node --version", "uv --version", "uv sync --help"]) assert.equal(verify({ fault }), "pending");
+    for (const node of ["v22.12.0", "v24.12.0", "v26.15.0"]) assert.equal(verify({ node }), "ready");
   } finally {
     sb.cleanup();
   }
@@ -324,9 +371,10 @@ test("N2: python3 3.9 + uv installed off PATH (~/.local/bin): the remedy is the 
     const skills = pyNeed(rows, "skill-scripts");
     assert.equal(skills.met, false);
     assert.match(skills.detail, /no interpreter at or above 3\.10 \(python3: Python 3\.9\.6\)/);
-    assert.match(skills.remedy, /uv is installed at .*\.local\/bin\/uv but not on PATH; add it to PATH: echo 'export PATH=".*\.local\/bin:\$PATH"' >> ~\/\.zprofile/);
+    assert.match(skills.remedy, /uv is installed at .*\.local\/bin\/uv but not on PATH; put it first on PATH \(run once, the line for your shell; [^)]*\): zsh: for f in "\$\{ZDOTDIR:-\$HOME\}\/\.zprofile" "\$\{ZDOTDIR:-\$HOME\}\/\.zshrc"; do grep -qsxF 'export PATH="\$HOME\/\.local\/bin:\$PATH"' "\$f" \|\| printf '\\n%s\\n' /);
+    assert.match(skills.remedy, /check: command -v uv && uv --version/);
     const hooks = pyNeed(rows, "plugin-scripts");
-    assert.match(hooks.remedy, /^run `.*\.local\/bin\/uv python install 3\.12 --default --preview`, then add it to PATH/);
+    assert.match(hooks.remedy, /^run `.*\.local\/bin\/uv python install 3\.12 --default --preview`, then put it first on PATH/);
     for (const n of [skills, hooks]) assert.doesNotMatch(n.remedy, /^install Python/);
   } finally {
     sb.cleanup();
@@ -357,7 +405,7 @@ test("N2: the registry marks garden's launcher-run python need (and only that on
   const caps = reg.products.find((p) => p.id === "wicked-garden").capabilities;
   const flag = (id) => caps.find((c) => c.id === id).needs.find((n) => n.kind === "python").launcher === true;
   assert.equal(flag("skill-scripts"), true, "the launcher-run skills carry it");
-  assert.equal(flag("plugin-scripts"), false, "Claude's hooks call python3 directly");
+  assert.equal(flag("plugin-scripts"), false, "Claude's hooks invoke Python without Garden's launcher");
 });
 
 test("N2 review: an old uv on PATH does not meet the launcher need; the remedy updates it", { skip }, () => {
@@ -369,7 +417,8 @@ test("N2 review: an old uv on PATH does not meet the launcher need; the remedy u
     const skills = pyNeed(rows, "skill-scripts");
     assert.equal(skills.met, false);
     assert.match(skills.detail, /is uv 0\.2\.3, older than 0\.5\.0/);
-    assert.equal(skills.remedy, "run `uv self update` (or reinstall uv)");
+    assert.match(skills.remedy, /update uv through the package manager.*or reinstall uv/);
+    assert.doesNotMatch(skills.remedy, /uv self update/);
   } finally {
     sb.cleanup();
   }

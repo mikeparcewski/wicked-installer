@@ -1059,7 +1059,7 @@ const MCP_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 type McpSub = "upsert" | "remove";
 type McpResult = "written" | "converged" | "updated" | "removed" | "skipped" | "unsupported" | "manual" | "failed" | "planned";
 interface McpEntry { cli: string; result: McpResult; target: string; detail: string }
-interface McpArgs { sub: McpSub; key: string; command?: string; args: string[]; homes: string[]; dryRun: boolean; json: boolean; force: boolean }
+interface McpArgs { sub: McpSub; key: string; command?: string; args: string[]; homes: string[]; dryRun: boolean; json: boolean; force: boolean; verb?: boolean }
 
 class McpUsageError extends Error {}
 
@@ -1072,7 +1072,7 @@ function parseMcpArgs(argv: string[], homeFlags: string[]): McpArgs {
   const [sub, key, ...rest] = argv;
   if (sub !== "upsert" && sub !== "remove") throw new McpUsageError(`mcp: expected 'upsert' or 'remove', got ${JSON.stringify(sub ?? "")}`);
   if (!key || !MCP_KEY_RE.test(key)) throw new McpUsageError(`mcp ${sub}: key ${JSON.stringify(key ?? "")} must match ^[a-z][a-z0-9-]{0,63}$`);
-  const out: McpArgs = { sub, key, args: [], homes: [], dryRun: false, json: false, force: false };
+  const out: McpArgs = { sub, key, args: [], homes: [], dryRun: false, json: false, force: false, verb: true };
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
     const name = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
@@ -1253,8 +1253,50 @@ function opencodeMcpRead(
 // `--arg 1` is written as `1`, and opencode then refuses its own config ("Expected string").
 const OPENCODE_NUMERIC = /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$|^\s*0x[0-9a-f]+\s*$/i;
 
+// the mcp verb records the command it wrote for each server in <home>/wicked-installer/opencode-mcp.json
+// ({version: 1, servers: {<key>: {command, file, shape}}}). A product install (which owns its entries through opencode-install.json)
+// never consults it. An entry with no record, or whose command the person changed since, is theirs.
+function opencodeMcpRecordFile(home: string): string {
+  return join(home, "wicked-installer", "opencode-mcp.json");
+}
+
+function opencodeMcpWrote(home: string, key: string, file: string, shape: OpencodeShape): unknown[] | undefined {
+  try {
+    const body = JSON.parse(readFileSync(opencodeMcpRecordFile(home), "utf8")) as { version?: unknown; servers?: Record<string, { command?: unknown; file?: unknown; shape?: unknown }> };
+    if (body.version !== 1 || Array.isArray(body.servers)) return undefined;
+    const rec = body.servers && typeof body.servers === "object" ? body.servers[key] : undefined;
+    return rec && rec.file === basename(file) && rec.shape === shape && Array.isArray(rec.command) ? rec.command : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Record (or with `command` undefined, drop) the verb's server `key`. Returns a warning, or undefined. */
+function recordOpencodeMcp(home: string, key: string, command: string[] | undefined, config: string, shape: OpencodeShape): string | undefined {
+  const file = opencodeMcpRecordFile(home);
+  let body: { version: number; servers: Record<string, unknown> } = { version: 1, servers: {} };
+  try {
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; servers?: unknown };
+      if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !parsed.servers || typeof parsed.servers !== "object" || Array.isArray(parsed.servers)) {
+        return `the record ${file} is not readable; the server was written but not recorded`;
+      }
+      body = { version: 1, servers: parsed.servers as Record<string, unknown> };
+    }
+    if (command) body.servers[key] = { command, file: basename(config), shape };
+    else delete body.servers[key];
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.wicked-tmp-${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (err) {
+    return `could not record the server in ${file} (${err instanceof Error ? err.message : String(err)})`;
+  }
+  return undefined;
+}
+
 /** wicked-installer#117: set an existing entry's type and command in `file`, keeping every other key the person set. */
-function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpArgs, entry: (result: McpResult, detail: string, target?: string) => McpEntry): McpEntry {
+function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpArgs, entry: (result: McpResult, detail: string, target?: string) => McpEntry, home?: string): McpEntry {
   const command = [a.command ?? "", ...a.args];
   let raw: string;
   let cfg: Record<string, unknown>;
@@ -1275,8 +1317,24 @@ function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpAr
   if (server.type !== undefined && server.type !== "local") {
     return entry("manual", `"${a.key}" in ${file} is a ${JSON.stringify(server.type)} server, not a local one; change it by hand if it should run ${JSON.stringify(command)}`, file);
   }
+  // a local entry the mcp verb did not write, or whose command the person changed since, is theirs: its
+  // command is replaced only with --force (consent). Every other key is kept either way.
+  if (a.verb && home !== undefined && !a.force) {
+    const wrote = opencodeMcpWrote(home, a.key, file, shape);
+    if (wrote === undefined) return entry("skipped", `collision-skipped: "${a.key}" in ${file} was not written by wicked-installer; use --force to replace its command (every other setting is kept)`, file);
+    if (JSON.stringify(server.command) !== JSON.stringify(wrote)) return entry("skipped", `collision-skipped: "${a.key}" in ${file} was changed since wicked-installer wrote it; use --force to replace its command (every other setting is kept)`, file);
+  }
+  // Re-serializing this whole document would strip unrelated comments even under a targeted --force.
+  if (a.verb && stripJsonc(raw) !== raw) {
+    return entry("manual", `Keep the comments in ${file}: change the command for "${a.key}" by hand.`, file);
+  }
   // A dry run reads and checks exactly as the real run does, so its preview never promises a write that is refused.
   if (a.dryRun) return entry("planned", `would be updated in place in ${file}: command ${JSON.stringify(command)}, every other setting kept`, file);
+  let kept: string | undefined;
+  if (a.verb && home && a.force) {
+    // Keep only this entry. OpenCode has no automatic remove or restoration operation.
+    kept = keepCopy(home, `${a.key}.mcp-entry.json`, `MCP server ${a.key} from ${file}`, JSON.stringify(server, null, 2) + "\n");
+  }
   server.type = "local";
   server.command = command;
   try {
@@ -1287,7 +1345,7 @@ function updateOpencodeEntryInPlace(file: string, shape: OpencodeShape, a: McpAr
   const after = opencodeMcpRead(file, a);
   if (after.state !== "ok" || after.found.length !== 1 || !after.found[0]!.same) return entry("failed", `wrote ${file} but it does not hold the requested entry`, file);
   const off = after.found[0]!.off ? "; it is disabled there, as you set it, and was left disabled" : "";
-  return entry("updated", `updated the command of "${a.key}" in ${file} in place, every other setting kept${off}; ${jsoncRewriteNote(basename(file), raw)}`, file);
+  return entry("updated", `updated the command of "${a.key}" in ${file} in place, every other setting kept${off}${kept ? `; previous entry kept at ${kept}` : ""}; ${jsoncRewriteNote(basename(file), raw)}`, file);
 }
 
 function opencodeMcpEntry(a: McpArgs): McpEntry {
@@ -1332,7 +1390,14 @@ function opencodeMcpEntry(a: McpArgs): McpEntry {
   }
   // wicked-installer#117: an existing entry is updated in place, its type and command only. `opencode mcp add` replaces
   // the entry whole, which would drop the person's environment, timeout and other keys.
-  if (cur) return updateOpencodeEntryInPlace(readFrom, cur.shape, a, entry);
+  if (cur) {
+    const updated = updateOpencodeEntryInPlace(readFrom, cur.shape, a, entry, home);
+    if (a.verb && updated.result === "updated") {
+      const warn = recordOpencodeMcp(home, a.key, [a.command ?? "", ...a.args], readFrom, cur.shape);
+      if (warn) updated.detail += `; ${warn}`;
+    }
+    return updated;
+  }
   if (basename(home) !== "opencode") {
     return entry("manual", `config root ${home} is non-standard (its basename must be "opencode" to direct 'opencode mcp add'); ${byHand(writes)}`);
   }
@@ -1355,6 +1420,10 @@ function opencodeMcpEntry(a: McpArgs): McpEntry {
   const after = opencodeMcpRead(written, a);
   const ok = after.state === "ok" && after.found.length === 1 && after.found[0]!.same && after.found[0]!.shape === writes;
   if (!ok) return entry("failed", `${rendered} exited 0 but ${written} does not hold the requested entry`, written);
+  if (a.verb) {
+    const warn = recordOpencodeMcp(home, a.key, [a.command ?? "", ...a.args], written, writes);
+    if (warn) return entry(result, `${rendered}; ${warn}`, written);
+  }
   return entry(result, rendered, written);
 }
 

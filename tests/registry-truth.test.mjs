@@ -83,10 +83,20 @@ test("crew daemon needs its backend and uv for the job skills environment (B1)",
   const daemon = byId["wicked-crew"].capabilities.find((c) => c.id === "daemon");
   assert.deepEqual(daemon.needs, [
     { kind: "backend", bin: "wicked-crew", npx: "wicked-crew" },
+    { kind: "node", min: "22.12.0" },
     { kind: "uv" },
     { kind: "backend", bin: "wicked-estate", product: "wicked-estate" },
     { kind: "crew-garden" },
     { kind: "kubernetes" },
+  ]);
+});
+
+test("crew names git, git's name and email, and gh at three levels; only git holds crew back", () => {
+  const caps = byId["wicked-crew"].capabilities.slice(1).map((c) => [c.id, c.optional === true, c.neededFor, c.needs]);
+  assert.deepEqual(caps, [
+    ["repositories", false, "needed to add and work on a repository", [{ kind: "git", mergeTree: "2.38.0", apps: "2.45.1" }]],
+    ["commits", true, "needed when a job commits", [{ kind: "git-identity" }]],
+    ["pull-requests", true, "only needed for pull requests", [{ kind: "gh" }]],
   ]);
 });
 

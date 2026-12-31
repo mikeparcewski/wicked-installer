@@ -771,3 +771,42 @@ test("#76: the containerd warning stays Rancher-only: kind and k3s are container
     assert.deepEqual(warned, [], world.contexts[0]);
   }
 });
+
+test("check the builder selected by Core before a Docker-backed cluster install", { skip }, (t) => {
+  const sb = sandbox(t); sb.exe("kubectl"); sb.exe("wicked-core");
+  const docker = sb.exe("docker");
+  function run(runtime, buildx, overrides = {}, world = {}) {
+    const f = fakeSpawn({ pids: 4096, ...world });
+    const calls = [];
+    const env = { ...sb.env, DOCKER_CONFIG: join(sb.tmp, "scratch-docker"), ...overrides };
+    const spawn = (bin, args, opts) => {
+      calls.push([bin, ...args]);
+      if (args.join(" ") === "seat-image status --json") return { status: 0, stdout: JSON.stringify({ runtime }), stderr: "" };
+      if (bin === docker && args.join(" ") === "buildx version") {
+        assert.equal(opts.env.DOCKER_CONFIG, env.DOCKER_CONFIG);
+        assert.equal(opts.timeoutMs, 5000);
+        return { stdout: "", stderr: "private marks", ...buildx };
+      }
+      return f.spawn(bin, args, opts);
+    };
+    const result = ensureClusterForCrew({ productIds: ["wicked-crew"], dryRun: false, env, platform: "linux", spawn });
+    return { ...result, builders: calls.filter(([,sub]) => sub === "buildx"), installs: calls.filter(([,sub,verb]) => sub === "cluster" && verb === "install") };
+  }
+  for (const [probe, overrides] of [[{ status: 1 }, {}], [{ status: null, timedOut: true }, {}], [{ status: 0 }, { DOCKER_BUILDKIT: "0" }]]) {
+    const bad = run(docker, probe, overrides);
+    assert.equal(bad.action, "skipped");
+    assert.equal(bad.installs.length, 0);
+    assert.match(bad.message, /docker buildx version/);
+    assert.doesNotMatch(bad.message, /private marks|image rm|prune/);
+  }
+  const ok = run(docker, { status: 0 });
+  assert.deepEqual(ok.builders, [[docker, "buildx", "version"]]);
+  assert.equal(ok.installs.length, 1);
+  for (const other of ["/tools/nerdctl", "/tools/podman", undefined]) {
+    const c = run(other, { status: 1 });
+    assert.equal(c.builders.length, 0);
+    assert.equal(c.installs.length, 1);
+  }
+  assert.equal(run(docker, { status: 1 }, {}, { installed: true }).action, "already");
+  assert.equal(run(docker, { status: 1 }, {}, { installed: true, controller: false }).installs.length, 0);
+});
